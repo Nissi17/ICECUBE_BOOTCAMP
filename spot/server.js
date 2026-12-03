@@ -12,7 +12,7 @@ const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 const DB_PATH = path.join(DATA_DIR, "db.json");
 
 const MAX_BODY_BYTES = 16 * 1024;
-const MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024; // ~5MB File After base64 overhead
+const MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024; // ~5MB file after base64 overhead
 const POST_COOLDOWN_MS = 3500;
 const HEARTBEAT_MS = 20000;
 
@@ -139,7 +139,10 @@ function createRoomState(code, pin, className, facultyName) {
     facultyPin: pin || defaultFacultyCode(),
     facultyTokens: new Set(),
     blockedRolls: new Set(),
-    paused: false,
+    pausedMistakes: false,
+    pausedDoubts: false,
+    reviewOpen: false,
+    reviews: new Map(), // rollNo -> { rating, tags, comment, createdAt }
     items: [], // { id, type, text, rollNo, clientId, status, createdAt, votes: Set<string> }
     resources: [], // { id, title, noteText, fileName, fileSize, storedName, createdAt }
     clients: new Map(), // res -> { clientId, isFaculty }
@@ -225,22 +228,63 @@ function getRoomStudentsList(room) {
     .sort((a, b) => Number(b.online) - Number(a.online) || a.rollNo.localeCompare(b.rollNo));
 }
 
+function buildReviewSummary(room, rollNo, isFaculty) {
+  const all = Array.from(room.reviews.values());
+  const totalReviews = all.length;
+  const sum = all.reduce((acc, r) => acc + r.rating, 0);
+  const avgRating = totalReviews ? Number((sum / totalReviews).toFixed(1)) : 0;
+
+  if (!isFaculty) {
+    return {
+      open: room.reviewOpen,
+      totalReviews,
+      avgRating,
+      myReview: rollNo && room.reviews.has(rollNo) ? room.reviews.get(rollNo) : null
+    };
+  }
+
+  const tagCounts = {};
+  const ratingCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  const comments = [];
+  for (const r of all) {
+    ratingCounts[r.rating] = (ratingCounts[r.rating] || 0) + 1;
+    for (const t of r.tags) {
+      tagCounts[t] = (tagCounts[t] || 0) + 1;
+    }
+    if (r.comment) {
+      comments.push({ rating: r.rating, tags: r.tags, comment: r.comment, createdAt: r.createdAt });
+    }
+  }
+  comments.sort((a, b) => b.createdAt - a.createdAt);
+
+  return {
+    open: room.reviewOpen,
+    totalReviews,
+    avgRating,
+    tagCounts,
+    ratingCounts,
+    comments
+  };
+}
+
 function visibleItemsFor(room, clientId, isFaculty) {
   if (isFaculty) return room.items;
   return room.items.filter((it) => it.type === "doubt" || (clientId && it.clientId === clientId));
 }
 
-function buildSnapshot(room, clientId, isFaculty) {
+function buildSnapshot(room, clientId, isFaculty, rollNo) {
   return {
     roomCode: room.roomCode,
     className: room.className,
     facultyName: room.facultyName || "",
-    paused: room.paused,
+    pausedMistakes: room.pausedMistakes,
+    pausedDoubts: room.pausedDoubts,
     connectedCount: getUniqueStudentCount(room),
     students: isFaculty ? getRoomStudentsList(room) : undefined,
     blockedRolls: isFaculty ? Array.from(room.blockedRolls) : undefined,
     items: visibleItemsFor(room, clientId, isFaculty).map((it) => serializeItem(it, clientId, isFaculty)),
-    resources: room.resources.map(serializeResource)
+    resources: room.resources.map(serializeResource),
+    review: buildReviewSummary(room, rollNo, isFaculty)
   };
 }
 
@@ -252,7 +296,7 @@ function broadcast(room, event, payloadBuilder) {
   for (const [res, meta] of room.clients.entries()) {
     try {
       const data = typeof payloadBuilder === "function"
-        ? payloadBuilder(meta.clientId, meta.isFaculty)
+        ? payloadBuilder(meta.clientId, meta.isFaculty, meta.rollNo)
         : payloadBuilder;
       sendSse(res, event, data);
     } catch (_) {
@@ -262,7 +306,7 @@ function broadcast(room, event, payloadBuilder) {
 }
 
 function broadcastSnapshot(room) {
-  broadcast(room, "snapshot", (clientId, isFaculty) => buildSnapshot(room, clientId, isFaculty));
+  broadcast(room, "snapshot", (clientId, isFaculty, rollNo) => buildSnapshot(room, clientId, isFaculty, rollNo));
 }
 
 function json(res, status, data) {
@@ -413,7 +457,7 @@ const server = http.createServer(async (req, res) => {
     res.write(": connected\n\n");
 
     room.clients.set(res, { clientId, isFaculty, rollNo });
-    sendSse(res, "snapshot", buildSnapshot(room, clientId, isFaculty));
+    sendSse(res, "snapshot", buildSnapshot(room, clientId, isFaculty, rollNo));
     broadcast(room, "presence", (_cid, fac) => ({
       connectedCount: getUniqueStudentCount(room),
       students: fac ? getRoomStudentsList(room) : undefined
@@ -433,11 +477,17 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && pathname === "/api/admin/signup") {
     try {
       const body = await parseJsonBody(req);
+      // Lock public admin signup once an initial admin exists unless ADMIN_SETUP_KEY is supplied
+      const setupKey = (process.env.ADMIN_SETUP_KEY || "").trim();
+      if (db.admins.length > 0 && (!setupKey || String(body.setupKey || "").trim() !== setupKey)) {
+        json(res, 403, { error: "Admin portal already initialized. Ask an existing Admin to assign your account." });
+        return;
+      }
       const name = String(body.name || "").trim().slice(0, 60);
       const username = String(body.username || "").trim().toLowerCase().slice(0, 60);
       const password = String(body.password || "");
-      if (!name || !username || password.length < 4) {
-        json(res, 400, { error: "Name, username/email, and password (4+ chars) are required." });
+      if (!name || !username || password.trim().length < 4) {
+        json(res, 400, { error: "Name, username/email, and non-blank password (4+ chars) are required." });
         return;
       }
       if (db.admins.some((a) => a.username === username)) {
@@ -515,8 +565,8 @@ const server = http.createServer(async (req, res) => {
       const name = String(body.name || "").trim().slice(0, 60);
       const username = String(body.username || "").trim().toLowerCase().slice(0, 60);
       const password = String(body.password || "");
-      if (!name || !username || password.length < 4) {
-        json(res, 400, { error: "Name, username/email, and password (4+ chars) required." });
+      if (!name || !username || password.trim().length < 4) {
+        json(res, 400, { error: "Name, username/email, and non-blank password (4+ chars) required." });
         return;
       }
       if (db.admins.some((a) => a.username === username)) {
@@ -552,7 +602,12 @@ const server = http.createServer(async (req, res) => {
       }
       const name = String(body.name || "").trim().slice(0, 60);
       const department = String(body.department || "").trim().slice(0, 50) || "General";
-      const code = String(body.code || "").trim() || String(crypto.randomInt(1000, 10000));
+      const rawCode = String(body.code || "").trim();
+      if (rawCode && !/^[A-Za-z0-9]{4,10}$/.test(rawCode)) {
+        json(res, 400, { error: "Faculty Code must be 4–10 letters or numbers." });
+        return;
+      }
+      const code = rawCode || String(crypto.randomInt(1000, 10000));
       if (!name) {
         json(res, 400, { error: "Faculty name is required." });
         return;
@@ -614,7 +669,12 @@ const server = http.createServer(async (req, res) => {
 
       const facultyId = String(body.facultyId || "").trim();
       const matchedFac = db.faculties.find((f) => f.id === facultyId);
-      const facultyCode = String(body.facultyCode || "").trim() || (matchedFac ? matchedFac.code : defaultFacultyCode());
+      const rawFacCode = String(body.facultyCode || "").trim();
+      if (rawFacCode && !/^[A-Za-z0-9]{4,10}$/.test(rawFacCode)) {
+        json(res, 400, { error: "Custom Faculty Code must be 4–10 letters or numbers." });
+        return;
+      }
+      const facultyCode = rawFacCode || (matchedFac ? matchedFac.code : defaultFacultyCode());
       const facultyName = matchedFac ? matchedFac.name : (String(body.facultyName || "").trim() || "Assigned Faculty");
 
       const cls = {
@@ -809,6 +869,10 @@ const server = http.createServer(async (req, res) => {
       if (dataBase64 && rawFileName) {
         const cleanB64 = dataBase64.includes(",") ? dataBase64.split(",")[1] : dataBase64;
         const buf = Buffer.from(cleanB64, "base64");
+        if (buf.length === 0) {
+          json(res, 400, { error: "Attached file is empty or invalid." });
+          return;
+        }
         if (buf.length > 5 * 1024 * 1024) {
           json(res, 413, { error: "File must be 5 MB or smaller." });
           return;
@@ -894,8 +958,13 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: "Room code not found." });
         return;
       }
-      if (room.paused) {
-        json(res, 423, { error: "Posting is briefly paused by faculty." });
+      const type = body.type === "mistake" ? "mistake" : "doubt";
+      if (type === "mistake" && room.pausedMistakes) {
+        json(res, 423, { error: "Board mistake alerts are paused by faculty." });
+        return;
+      }
+      if (type === "doubt" && room.pausedDoubts) {
+        json(res, 423, { error: "Student doubts are paused by faculty." });
         return;
       }
 
@@ -909,7 +978,6 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const type = body.type === "mistake" ? "mistake" : "doubt";
       const text = String(body.text || "").trim().slice(0, 180);
       const clientId = String(body.clientId || rollNo).slice(0, 64);
 
@@ -949,7 +1017,7 @@ const server = http.createServer(async (req, res) => {
           }
           sendSse(clientRes, "item_created", {
             item: serializeItem(item, meta.clientId, meta.isFaculty),
-            snapshot: buildSnapshot(room, meta.clientId, meta.isFaculty)
+            snapshot: buildSnapshot(room, meta.clientId, meta.isFaculty, meta.rollNo)
           });
         } catch (_) {
           room.clients.delete(clientRes);
@@ -974,7 +1042,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const rollNo = normalizeRollNo(body.rollNo);
-      if (rollNo && room.blockedRolls.has(rollNo)) {
+      if (!isValidRollNo(rollNo)) {
+        json(res, 400, { error: "Valid Roll No is required to vote." });
+        return;
+      }
+      if (room.blockedRolls.has(rollNo)) {
         json(res, 403, { error: "Your Roll No is restricted in this session." });
         return;
       }
@@ -1108,15 +1180,33 @@ const server = http.createServer(async (req, res) => {
       if (action === "clear_resolved") {
         room.items = room.items.filter((it) => it.status !== "resolved");
         broadcastSnapshot(room);
-        json(res, 200, { ok: true, roomCode: room.roomCode, paused: room.paused });
+        json(res, 200, { ok: true, roomCode: room.roomCode });
       } else if (action === "reset_board") {
         room.items = [];
         broadcastSnapshot(room);
-        json(res, 200, { ok: true, roomCode: room.roomCode, paused: room.paused });
-      } else if (action === "toggle_pause") {
-        room.paused = !room.paused;
+        json(res, 200, { ok: true, roomCode: room.roomCode });
+      } else if (action === "toggle_pause_mistakes") {
+        room.pausedMistakes = !room.pausedMistakes;
         broadcastSnapshot(room);
-        json(res, 200, { ok: true, roomCode: room.roomCode, paused: room.paused });
+        json(res, 200, { ok: true, pausedMistakes: room.pausedMistakes });
+      } else if (action === "toggle_pause_doubts") {
+        room.pausedDoubts = !room.pausedDoubts;
+        broadcastSnapshot(room);
+        json(res, 200, { ok: true, pausedDoubts: room.pausedDoubts });
+      } else if (action === "toggle_pause") {
+        const next = !(room.pausedMistakes && room.pausedDoubts);
+        room.pausedMistakes = next;
+        room.pausedDoubts = next;
+        broadcastSnapshot(room);
+        json(res, 200, { ok: true, pausedMistakes: room.pausedMistakes, pausedDoubts: room.pausedDoubts });
+      } else if (action === "start_review") {
+        room.reviewOpen = true;
+        broadcastSnapshot(room);
+        json(res, 200, { ok: true, reviewOpen: true });
+      } else if (action === "close_review") {
+        room.reviewOpen = false;
+        broadcastSnapshot(room);
+        json(res, 200, { ok: true, reviewOpen: false });
       } else if (action === "new_room") {
         let code = randomRoomCode();
         while (rooms.has(code)) code = randomRoomCode();
@@ -1128,6 +1218,58 @@ const server = http.createServer(async (req, res) => {
       } else {
         json(res, 400, { error: "Unknown action." });
       }
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Student End-of-Class Review (1 per Roll No, anonymous score/feedback)
+  if (req.method === "POST" && pathname === "/api/reviews") {
+    try {
+      const body = await parseJsonBody(req);
+      const room = getRoom(body.roomCode);
+      if (!room) {
+        json(res, 404, { error: "Room not found." });
+        return;
+      }
+      if (!room.reviewOpen) {
+        json(res, 409, { error: "Session review is not open yet." });
+        return;
+      }
+      const rollNo = normalizeRollNo(body.rollNo);
+      if (!isValidRollNo(rollNo)) {
+        json(res, 400, { error: "Valid Roll No required." });
+        return;
+      }
+      if (room.blockedRolls.has(rollNo)) {
+        json(res, 403, { error: "Restricted Roll No cannot submit a review." });
+        return;
+      }
+      const rating = Number(body.rating);
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        json(res, 400, { error: "Choose a rating from 1 to 5 stars." });
+        return;
+      }
+      const tags = Array.isArray(body.tags)
+        ? body.tags.map((t) => String(t).trim().slice(0, 32)).filter(Boolean).slice(0, 4)
+        : [];
+      const comment = String(body.comment || "").trim().slice(0, 160);
+
+      const entry = { rating, tags, comment, createdAt: Date.now() };
+      room.reviews.set(rollNo, entry);
+
+      // Persist summary stats on Admin-created class if present
+      const cls = db.classes.find((c) => c.roomCode === room.roomCode);
+      if (cls) {
+        const summary = buildReviewSummary(room, null, true);
+        cls.avgRating = summary.avgRating;
+        cls.totalReviews = summary.totalReviews;
+        saveDb();
+      }
+
+      broadcastSnapshot(room);
+      json(res, 201, { ok: true, review: entry });
     } catch (err) {
       json(res, 400, { error: err.message });
     }

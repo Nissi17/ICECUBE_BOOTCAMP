@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Spot — Classroom Board Alerts &amp; Doubts</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- Top Bar (Active Workspace Only — clean, without Connected/subtitle clutter) -->
+    <header class="topbar hidden" id="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="12" rx="3"/>
+            <path d="M8 20h8"/>
+            <path d="M12 16v4"/>
+            <circle cx="17.5" cy="8.5" r="2" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-name">Spot</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" class="room-btn" id="room-chip" title="Open QR &amp; join link">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+            <path d="M14 14h3v3h-3zM20 14v7M14 20h3"/>
+          </svg>
+          <span id="room-chip-text">Room ----</span>
+        </button>
+        <span class="identity-pill hidden" id="identity-pill"></span>
+        <button type="button" class="btn btn-soft btn-sm" id="btn-exit-role">Exit</button>
+      </div>
+    </header>
+
+    <!-- STEP 1: ROLE GATEWAY -->
+    <section class="gate-wrap" id="role-gate">
+      <div class="gate-header">
+        <div class="gate-logo">
+          <div class="brand-icon lg" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="12" rx="3"/>
+              <path d="M8 20h8"/>
+              <path d="M12 16v4"/>
+              <circle cx="17.5" cy="8.5" r="2" fill="currentColor" stroke="none"/>
+            </svg>
+          </div>
+          <span>Spot</span>
+        </div>
+        <h1>Who is joining the class?</h1>
+        <p class="muted">Flag board mistakes privately to faculty, share notes, and manage class sessions.</p>
+      </div>
+
+      <div class="gate-cards three-col">
+        <button type="button" class="gate-card gate-student" id="choose-student">
+          <div class="gate-card-icon">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+              <path d="M6 12v5c3 3 9 3 12 0v-5"/>
+            </svg>
+          </div>
+          <div class="gate-card-body">
+            <strong>Student</strong>
+            <span>Enter with your Roll No to flag mistakes or ask doubts.</span>
+          </div>
+          <span class="gate-arrow" aria-hidden="true">→</span>
+        </button>
+
+        <button type="button" class="gate-card gate-faculty" id="choose-faculty">
+          <div class="gate-card-icon">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2"/>
+              <path d="M8 21h8M12 17v4"/>
+              <path d="M7 9h6M7 12h4"/>
+            </svg>
+          </div>
+          <div class="gate-card-body">
+            <strong>Faculty</strong>
+            <span>Authenticate with Faculty Code for live alerts and sharing.</span>
+          </div>
+          <span class="gate-arrow" aria-hidden="true">→</span>
+        </button>
+
+        <button type="button" class="gate-card gate-admin" id="choose-admin">
+          <div class="gate-card-icon">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div class="gate-card-body">
+            <strong>Admin</strong>
+            <span>Create classes, manage faculty &amp; students, assign admins.</span>
+          </div>
+          <span class="gate-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- STEP 2A: STUDENT ROLL NO CHECK-IN -->
+    <section class="auth-wrap hidden" id="student-auth">
+      <div class="surface-card auth-card">
+        <button type="button" class="back-link" id="student-back">← Back</button>
+        <div class="auth-badge sky">Student Check-In</div>
+        <h2>Enter your Roll Number</h2>
+        <p class="muted">No password needed. Only faculty can see your Roll No.</p>
+
+        <form id="student-enter-form" class="auth-form">
+          <label class="field">
+            <span>Roll Number</span>
+            <input type="text" id="student-roll-input" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" autocomplete="off" required />
+          </label>
+          <div class="room-inline-row" id="student-room-pill-row">
+            <span class="muted">Joining <strong class="mono" id="student-room-label">Room ----</strong></span>
+            <button type="button" class="mini-link" id="btn-edit-stu-room">Change room</button>
+          </div>
+          <label class="field hidden" id="student-room-field">
+            <span>Class Room Code</span>
+            <input type="text" id="student-room-input" class="mono" maxlength="6" placeholder="e.g. K4M9" autocomplete="off" required />
+          </label>
+          <p class="error-text hidden" id="student-auth-error"></p>
+          <button type="submit" class="btn btn-doubt btn-full">Enter Classroom →</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- STEP 2B: FACULTY AUTH -->
+    <section class="auth-wrap hidden" id="faculty-auth">
+      <div class="surface-card auth-card">
+        <button type="button" class="back-link" id="faculty-back">← Back</button>
+        <div class="auth-badge lav">Faculty Podium</div>
+        <h2>Enter Faculty Code</h2>
+        <p class="muted">Authenticate with the Faculty Code for your class.</p>
+
+        <form id="faculty-auth-form" class="auth-form">
+          <label class="field">
+            <span>Class Room Code</span>
+            <input type="text" id="faculty-room-input" class="mono" maxlength="6" placeholder="e.g. K4M9" autocomplete="off" required />
+          </label>
+          <label class="field">
+            <span>Faculty Code</span>
+            <input type="password" inputmode="numeric" id="faculty-pin-input" class="mono" maxlength="10" placeholder="Enter Faculty Code" required />
+          </label>
+          <label class="field">
+            <span>Your Name (if not pre-assigned)</span>
+            <input type="text" id="faculty-name-input" maxlength="60" placeholder="e.g. Prof. Sharma" />
+          </label>
+          <p class="error-text hidden" id="faculty-auth-error"></p>
+          <button type="submit" class="btn btn-lav btn-full">Open Faculty Podium →</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- STEP 2C: ADMIN LOGIN & SIGN-UP -->
+    <section class="auth-wrap hidden" id="admin-auth">
+      <div class="surface-card auth-card">
+        <button type="button" class="back-link" id="admin-back">← Back</button>
+        <div class="auth-badge mint">Admin Portal</div>
+
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab active" id="tab-admin-login">Login</button>
+          <button type="button" class="auth-tab" id="tab-admin-signup">Sign Up</button>
+        </div>
+
+        <form id="admin-login-form" class="auth-form">
+          <label class="field">
+            <span>Username or Email</span>
+            <input type="text" id="admin-login-user" maxlength="60" placeholder="e.g. admin@college.edu" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input type="password" id="admin-login-pass" maxlength="60" placeholder="Enter password" required />
+          </label>
+          <p class="error-text hidden" id="admin-login-error"></p>
+          <button type="submit" class="btn btn-mint btn-full">Login to Admin Dashboard →</button>
+        </form>
+
+        <form id="admin-signup-form" class="auth-form hidden">
+          <label class="field">
+            <span>Full Name</span>
+            <input type="text" id="admin-signup-name" maxlength="60" placeholder="e.g. Dr. Rao" required />
+          </label>
+          <label class="field">
+            <span>Username or Email</span>
+            <input type="text" id="admin-signup-user" maxlength="60" placeholder="e.g. admin@college.edu" required />
+          </label>
+          <label class="field">
+            <span>Password (4+ chars)</span>
+            <input type="password" id="admin-signup-pass" minlength="4" maxlength="60" placeholder="Create password" required />
+          </label>
+          <p class="error-text hidden" id="admin-signup-error"></p>
+          <button type="submit" class="btn btn-mint btn-full">Create Admin Account →</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- STUDENT-ONLY WORKSPACE -->
+    <main id="student-view" class="hidden">
+      <!-- End-of-Class Review Card (appears automatically when faculty opens review) -->
+      <section class="surface-card review-card hidden" id="student-review-card">
+        <div class="col-head">
+          <div>
+            <h2>Rate Today's Class</h2>
+            <p class="muted">Your rating is anonymous to faculty.</p>
+          </div>
+          <span class="thanks-tag hidden" id="stu-review-done-badge">Submitted</span>
+        </div>
+
+        <form id="student-review-form" class="review-form">
+          <div class="star-row" id="star-row" role="group" aria-label="Class rating">
+            <button type="button" class="star-btn" data-star="1">★ 1</button>
+            <button type="button" class="star-btn" data-star="2">★ 2</button>
+            <button type="button" class="star-btn" data-star="3">★ 3</button>
+            <button type="button" class="star-btn" data-star="4">★ 4</button>
+            <button type="button" class="star-btn" data-star="5">★ 5</button>
+          </div>
+
+          <div class="review-tags" id="review-tags">
+            <button type="button" class="rtag-btn" data-rtag="Clear Explanation">Clear Explanation</button>
+            <button type="button" class="rtag-btn" data-rtag="Good Pace">Good Pace</button>
+            <button type="button" class="rtag-btn" data-rtag="Too Fast">Too Fast</button>
+            <button type="button" class="rtag-btn" data-rtag="More Examples">More Examples</button>
+          </div>
+
+          <div class="review-submit-row">
+            <input type="text" id="review-comment" maxlength="160" placeholder="Optional feedback (e.g. Great visual examples)" />
+            <button type="submit" class="btn btn-mint" id="btn-submit-review">Submit Rating</button>
+          </div>
+          <p class="error-text hidden" id="review-error"></p>
+        </form>
+      </section>
+
+      <div class="mobile-tabs" id="student-mobile-tabs" role="tablist">
+        <button type="button" class="mobile-tab active" data-stu-tab="compose">Write</button>
+        <button type="button" class="mobile-tab" data-stu-tab="doubts">Doubts &amp; Files <span class="tab-count" id="tab-doubts-count">0</span></button>
+      </div>
+
+      <div class="student-grid">
+        <section class="surface-card composer-card" id="stu-compose-panel">
+          <div class="card-header">
+            <h1>Signal the Board</h1>
+          </div>
+
+          <div class="mode-cards" role="group" aria-label="Message type">
+            <button type="button" class="mode-card mistake active" id="btn-type-mistake">
+              <div class="mode-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/>
+                  <line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+              </div>
+              <div class="mode-text">
+                <strong>Mistake on Board</strong>
+                <span>Faculty only</span>
+              </div>
+            </button>
+
+            <button type="button" class="mode-card doubt" id="btn-type-doubt">
+              <div class="mode-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                  <path d="M9.5 9a2.5 2.5 0 0 1 4.8.8c0 1.5-2.3 2-2.3 3.2"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+              </div>
+              <div class="mode-text">
+                <strong>Ask a Doubt</strong>
+                <span>Class feed</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="chips-label">Quick fill</div>
+          <div class="quick-chips" id="quick-chips"></div>
+
+          <form id="post-form" class="composer-form">
+            <div class="textarea-wrap">
+              <textarea
+                id="post-input"
+                rows="3"
+                maxlength="180"
+                placeholder="e.g. Step 3 on the board should be minus (-)"
+              ></textarea>
+              <span class="char-count" id="char-count">0/180</span>
+            </div>
+
+            <div class="composer-footer">
+              <span class="registered-note" id="registered-roll-note">Roll <strong>----</strong></span>
+              <button type="submit" class="btn btn-mistake" id="send-btn">
+                <span>Send Privately</span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13"/>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                </svg>
+              </button>
+            </div>
+            <p class="hint-text" id="post-feedback"></p>
+          </form>
+
+          <div class="private-receipts hidden" id="private-receipts">
+            <div class="chips-label">Your Private Alerts to Faculty</div>
+            <div id="private-mistakes-list" class="feed-list"></div>
+          </div>
+        </section>
+
+        <div class="student-right-col mobile-hide" id="student-feed-wrap">
+          <section class="surface-card feed-panel">
+            <div class="feed-header">
+              <div>
+                <h2>Class Doubts</h2>
+              </div>
+              <span class="count-pill count-sky" id="stu-doubts-count">0</span>
+            </div>
+            <div id="student-feed" class="feed-list"></div>
+          </section>
+
+          <!-- Shared Notes, Text & Files from Faculty (Down of Class Doubts) -->
+          <section class="surface-card resources-panel" id="student-resources-wrap">
+            <div class="feed-header">
+              <div>
+                <h2>Notes &amp; Files from Faculty</h2>
+              </div>
+              <span class="count-pill count-mint" id="stu-resources-count">0</span>
+            </div>
+            <div id="student-resources-list" class="feed-list"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- FACULTY-ONLY WORKSPACE -->
+    <main id="faculty-view" class="hidden">
+      <section class="podium-bar surface-card">
+        <div class="podium-info">
+          <button type="button" class="podium-stat mint clickable" id="btn-fac-students" title="View all students in class">
+            <span>Students</span>
+            <strong id="fac-connected">0</strong>
+          </button>
+          <div class="podium-stat peach">
+            <span>Alerts</span>
+            <strong id="fac-alert-count">0</strong>
+          </div>
+        </div>
+
+        <div class="faculty-controls">
+          <button type="button" class="btn btn-soft btn-sm" id="btn-copy-link">Copy Link</button>
+          <button type="button" class="btn btn-soft btn-sm active" id="btn-sound-toggle">Chime On</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-clear-resolved">Clear Fixed</button>
+          <button type="button" class="btn btn-mint btn-sm" id="btn-review-toggle">End &amp; Review</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-new-room">New Room</button>
+        </div>
+      </section>
+
+      <!-- Live End-of-Class Review Summary (shown when review is open or has responses) -->
+      <section class="surface-card fac-review-panel hidden" id="fac-review-panel">
+        <div class="col-head">
+          <div class="col-title">
+            <span class="col-dot butter-dot"></span>
+            <h2>Class Session Review</h2>
+          </div>
+          <div class="fac-review-stats">
+            <span class="count-pill count-butter" id="fac-review-avg">0.0 ★</span>
+            <span class="count-pill count-mint" id="fac-review-count">0 ratings</span>
+          </div>
+        </div>
+        <div class="review-tag-summary" id="fac-review-tags"></div>
+        <div id="fac-review-comments" class="feed-list" style="margin-top: 10px;"></div>
+      </section>
+
+      <div class="urgent-banner hidden" id="urgent-banner" role="alert">
+        <div class="urgent-banner-left">
+          <div class="urgent-icon-wrap">
+            <span class="urgent-pulse" aria-hidden="true"></span>
+          </div>
+          <div>
+            <div class="urgent-kicker" id="urgent-banner-title">Board check requested</div>
+            <div class="urgent-sub" id="urgent-banner-sub"></div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-mint" id="btn-quick-rectify">Mark Rectified</button>
+      </div>
+
+      <div class="mobile-tabs three" id="faculty-mobile-tabs" role="tablist">
+        <button type="button" class="mobile-tab active" data-fac-tab="mistakes">Mistakes <span class="tab-count" id="tab-mistakes-count">0</span></button>
+        <button type="button" class="mobile-tab" data-fac-tab="doubts">Doubts <span class="tab-count" id="tab-fac-doubts-count">0</span></button>
+        <button type="button" class="mobile-tab" data-fac-tab="share">Share</button>
+      </div>
+
+      <div class="faculty-columns">
+        <section class="surface-card col-panel" id="fac-mistakes-panel">
+          <div class="col-head">
+            <div class="col-title">
+              <span class="col-dot peach-dot"></span>
+              <h2>Private Board Mistakes</h2>
+            </div>
+            <div class="col-head-right">
+              <button type="button" class="mini-pause-btn" id="btn-pause-mistakes">Pause</button>
+              <span class="count-pill count-peach" id="fac-mistakes-badge">0</span>
+            </div>
+          </div>
+          <div id="fac-mistakes-list" class="feed-list"></div>
+        </section>
+
+        <section class="surface-card col-panel mobile-hide" id="fac-doubts-panel">
+          <div class="col-head">
+            <div class="col-title">
+              <span class="col-dot sky-dot"></span>
+              <h2>Student Doubts</h2>
+            </div>
+            <div class="col-head-right">
+              <button type="button" class="mini-pause-btn" id="btn-pause-doubts">Pause</button>
+              <span class="count-pill count-sky" id="fac-doubts-badge">0</span>
+            </div>
+          </div>
+          <div id="fac-doubts-list" class="feed-list"></div>
+        </section>
+      </div>
+
+      <!-- Faculty File / Text / Notes Sharing Panel -->
+      <section class="surface-card share-panel mobile-hide" id="fac-share-panel">
+        <div class="col-head">
+          <div class="col-title">
+            <span class="col-dot mint-dot"></span>
+            <h2>Share Notes, Text &amp; Files with Class</h2>
+          </div>
+          <span class="count-pill count-mint" id="fac-resources-badge">0</span>
+        </div>
+
+        <form id="resource-form" class="resource-form">
+          <div class="resource-inputs">
+            <input type="text" id="res-title" maxlength="90" placeholder="Title (e.g. Unit 3 Notes / Formula)" />
+            <label class="file-pick-btn">
+              <input type="file" id="res-file" />
+              <span id="res-file-label">Attach File (max 5MB)</span>
+            </label>
+          </div>
+          <textarea id="res-text" rows="2" maxlength="2000" placeholder="Paste text, notes, links, or code for students..."></textarea>
+          <div class="resource-submit-row">
+            <span class="muted" id="res-status"></span>
+            <button type="submit" class="btn btn-mint" id="btn-share-resource">Share with Class</button>
+          </div>
+        </form>
+
+        <div id="fac-resources-list" class="feed-list" style="margin-top: 14px;"></div>
+      </section>
+
+      <div class="blocked-bar hidden" id="blocked-bar">
+        <span class="muted">Restricted Roll Nos:</span>
+        <div class="blocked-chips" id="blocked-chips"></div>
+      </div>
+    </main>
+
+    <!-- ADMIN-ONLY WORKSPACE -->
+    <main id="admin-view" class="hidden">
+      <section class="podium-bar surface-card">
+        <div class="podium-info">
+          <div class="podium-stat mint">
+            <span>Classes</span>
+            <strong id="adm-count-classes">0</strong>
+          </div>
+          <div class="podium-stat lav">
+            <span>Faculties</span>
+            <strong id="adm-count-faculties">0</strong>
+          </div>
+          <div class="podium-stat sky">
+            <span>Students</span>
+            <strong id="adm-count-students">0</strong>
+          </div>
+          <div class="podium-stat butter">
+            <span>Admins</span>
+            <strong id="adm-count-admins">0</strong>
+          </div>
+        </div>
+
+        <div class="admin-nav-tabs" role="tablist">
+          <button type="button" class="admin-tab active" data-adm-tab="classes">Classes</button>
+          <button type="button" class="admin-tab" data-adm-tab="faculties">Faculties</button>
+          <button type="button" class="admin-tab" data-adm-tab="students">Students</button>
+          <button type="button" class="admin-tab" data-adm-tab="admins">Assign Admin</button>
+        </div>
+      </section>
+
+      <!-- Admin Tab 1: Classes / Sessions -->
+      <section class="admin-grid" id="adm-panel-classes">
+        <div class="surface-card">
+          <h2>Create Class Session</h2>
+          <form id="adm-class-form" class="auth-form">
+            <label class="field">
+              <span>Class / Subject Name</span>
+              <input type="text" id="adm-cls-name" maxlength="70" placeholder="e.g. CSD-301 Algorithms" required />
+            </label>
+            <label class="field">
+              <span>Assign Faculty</span>
+              <select id="adm-cls-faculty">
+                <option value="">-- Select or use custom code --</option>
+              </select>
+            </label>
+            <div class="two-fields">
+              <label class="field">
+                <span>Room Code (optional)</span>
+                <input type="text" id="adm-cls-room" class="mono" maxlength="6" placeholder="Auto" />
+              </label>
+              <label class="field">
+                <span>Faculty Code (optional)</span>
+                <input type="password" id="adm-cls-pin" class="mono" minlength="4" maxlength="10" placeholder="Auto / Faculty" />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-mint btn-full">Create Class Session</button>
+          </form>
+        </div>
+
+        <div class="surface-card">
+          <div class="col-head">
+            <h2>Active Class Sessions</h2>
+          </div>
+          <div id="adm-classes-list" class="feed-list"></div>
+        </div>
+      </section>
+
+      <!-- Admin Tab 2: Manage Faculties -->
+      <section class="admin-grid hidden" id="adm-panel-faculties">
+        <div class="surface-card">
+          <h2>Add Faculty</h2>
+          <form id="adm-faculty-form" class="auth-form">
+            <label class="field">
+              <span>Faculty Name</span>
+              <input type="text" id="adm-fac-name" maxlength="60" placeholder="e.g. Prof. Sharma" required />
+            </label>
+            <label class="field">
+              <span>Department</span>
+              <input type="text" id="adm-fac-dept" maxlength="50" placeholder="e.g. CSD" />
+            </label>
+            <label class="field">
+              <span>Faculty Code (4+ chars)</span>
+              <input type="password" id="adm-fac-code" class="mono" minlength="4" maxlength="10" placeholder="Auto if empty" />
+            </label>
+            <button type="submit" class="btn btn-lav btn-full">Add Faculty</button>
+          </form>
+        </div>
+
+        <div class="surface-card">
+          <div class="col-head">
+            <h2>Faculty Directory</h2>
+          </div>
+          <div id="adm-faculties-list" class="feed-list"></div>
+        </div>
+      </section>
+
+      <!-- Admin Tab 3: Manage Students -->
+      <section class="admin-grid hidden" id="adm-panel-students">
+        <div class="surface-card">
+          <h2>Add Student to Class</h2>
+          <form id="adm-student-form" class="auth-form">
+            <label class="field">
+              <span>Roll Number</span>
+              <input type="text" id="adm-stu-roll" class="mono" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" required />
+            </label>
+            <label class="field">
+              <span>Student Name</span>
+              <input type="text" id="adm-stu-name" maxlength="60" placeholder="e.g. Ananya" />
+            </label>
+            <label class="field">
+              <span>Assign Class</span>
+              <select id="adm-stu-room"></select>
+            </label>
+            <button type="submit" class="btn btn-doubt btn-full">Add Student</button>
+          </form>
+        </div>
+
+        <div class="surface-card">
+          <div class="col-head">
+            <h2>Registered Students</h2>
+          </div>
+          <div id="adm-students-list" class="feed-list"></div>
+        </div>
+      </section>
+
+      <!-- Admin Tab 4: Assign Another Admin -->
+      <section class="admin-grid hidden" id="adm-panel-admins">
+        <div class="surface-card">
+          <h2>Assign Another Admin</h2>
+          <form id="adm-assign-form" class="auth-form">
+            <label class="field">
+              <span>Full Name</span>
+              <input type="text" id="adm-new-name" maxlength="60" placeholder="e.g. HOD Computer Science" required />
+            </label>
+            <label class="field">
+              <span>Username or Email</span>
+              <input type="text" id="adm-new-user" maxlength="60" placeholder="e.g. hod@college.edu" required />
+            </label>
+            <label class="field">
+              <span>Password (4+ chars)</span>
+              <input type="password" id="adm-new-pass" minlength="4" maxlength="60" placeholder="Assign password" required />
+            </label>
+            <button type="submit" class="btn btn-mint btn-full">Assign as Admin</button>
+          </form>
+        </div>
+
+        <div class="surface-card">
+          <div class="col-head">
+            <h2>Current Admins</h2>
+          </div>
+          <div id="adm-admins-list" class="feed-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Faculty Class Students List Modal -->
+  <div class="modal-backdrop hidden" id="students-modal">
+    <div class="modal surface-card students-modal-box">
+      <div class="modal-head">
+        <h3>Students in Class (<span id="students-modal-count">0</span>)</h3>
+        <button type="button" class="btn btn-soft btn-sm" id="students-close">Close</button>
+      </div>
+      <div id="fac-students-list" class="feed-list students-scroll"></div>
+    </div>
+  </div>
+
+  <!-- QR & Join Link Modal -->
+  <div class="modal-backdrop hidden" id="qr-modal">
+    <div class="modal surface-card qr-modal-box">
+      <div class="modal-head">
+        <h3>Join This Class</h3>
+        <button type="button" class="btn btn-soft btn-sm" id="qr-close">Close</button>
+      </div>
+      <p class="muted">Students can scan this QR code or open the link below in any browser:</p>
+      <div class="qr-frame" id="qr-container"></div>
+      <div class="url-box mono" id="qr-url-text">Loading...</div>
+      <div class="qr-meta">
+        <span>Room <strong class="mono" id="qr-room-code">----</strong></span>
+      </div>
+    </div>
+  </div>
+
+  <script src="/qr.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

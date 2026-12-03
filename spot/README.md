@@ -15,8 +15,8 @@
   - Clickable **Students** roster pill showing online/offline students in the class.
   - **Share Notes, Text & Files** (`<= 5 MB`) live to the class.
 - **Admin Portal (Login, Sign-Up & Assign Admin)**:
-  - Create and manage **Class Sessions** (Room Code, Faculty Code, QR & Join Link).
-  - Manage **Faculties**, **Students**, and assign additional **Admins**.
+  - Create and manage **Class Sessions** (Room Code, Faculty Code, QR & Join Link)  .
+  - Manage **Faculty**, **Students**, and assign additional **Admins**.
 
 ## Run Locally
 
