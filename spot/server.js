@@ -12,7 +12,7 @@ const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 const DB_PATH = path.join(DATA_DIR, "db.json");
 
 const MAX_BODY_BYTES = 16 * 1024;
-const MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024; // ~5MB file after base64 overhead
+const MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024; // ~5MB File After base64 overhead
 const POST_COOLDOWN_MS = 3500;
 const HEARTBEAT_MS = 20000;
 
