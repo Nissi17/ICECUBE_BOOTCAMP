@@ -1,0 +1,628 @@
+(function () {
+  "use strict";
+
+  const SHAPES = ["▲", "◆", "●", "■", "★"];
+  const params = new URLSearchParams(location.search);
+
+  let savedSession = null;
+  try {
+    savedSession = JSON.parse(sessionStorage.getItem("spot_quiz_session") || "null");
+  } catch (_) {}
+
+  const state = {
+    role: (params.get("role") || savedSession?.role || "student").toLowerCase(),
+    roomCode: (params.get("room") || savedSession?.roomCode || "").trim().toUpperCase(),
+    facultyToken: savedSession?.facultyToken || "",
+    facultyName: savedSession?.facultyName || "",
+    rollNo: savedSession?.rollNo || localStorage.getItem("spot_roll_no") || "",
+    clientId: savedSession?.clientId || localStorage.getItem("spot_client_id") || ("q" + Math.random().toString(36).slice(2)),
+    quiz: null,
+    quizFile: null,
+    lastQuestionId: null,
+    multiSelected: new Set(),
+    es: null,
+    pollTimer: null,
+    timerRaf: null
+  };
+
+  // Elements
+  const quizRoomBadge = document.getElementById("quiz-room-badge");
+  const quizRoleBadge = document.getElementById("quiz-role-badge");
+  const btnBackClass = document.getElementById("btn-back-class");
+  const toastEl = document.getElementById("toast");
+
+  const quizAuthCard = document.getElementById("quiz-auth-card");
+  const quizAuthTitle = document.getElementById("quiz-auth-title");
+  const quizAuthSub = document.getElementById("quiz-auth-sub");
+  const quizAuthForm = document.getElementById("quiz-auth-form");
+  const quizAuthRoom = document.getElementById("quiz-auth-room");
+  const quizAuthCredLabel = document.getElementById("quiz-auth-cred-label");
+  const quizAuthCred = document.getElementById("quiz-auth-cred");
+  const quizAuthError = document.getElementById("quiz-auth-error");
+
+  const facArena = document.getElementById("fac-arena");
+  const facGenCard = document.getElementById("fac-gen-card");
+  const facHostStage = document.getElementById("fac-host-stage");
+  const quizGenForm = document.getElementById("quiz-gen-form");
+  const quizDropzone = document.getElementById("quiz-dropzone");
+  const quizPdfInput = document.getElementById("quiz-pdf-input");
+  const quizPdfLabel = document.getElementById("quiz-pdf-label");
+  const quizTitleInput = document.getElementById("quiz-title-input");
+  const quizDifficulty = document.getElementById("quiz-difficulty");
+  const quizCount = document.getElementById("quiz-count");
+  const quizModel = document.getElementById("quiz-model");
+  const quizSeconds = document.getElementById("quiz-seconds");
+  const quizTopicText = document.getElementById("quiz-topic-text");
+  const quizGenStatus = document.getElementById("quiz-gen-status");
+  const btnGenerateQuiz = document.getElementById("btn-generate-quiz");
+
+  const facStageMeta = document.getElementById("fac-stage-meta");
+  const facStageTitle = document.getElementById("fac-stage-title");
+  const facTimerPill = document.getElementById("fac-timer-pill");
+  const facAnsweredPill = document.getElementById("fac-answered-pill");
+  const facProgressFill = document.getElementById("fac-progress-fill");
+  const facStageBody = document.getElementById("fac-stage-body");
+  const facStageControls = document.getElementById("fac-stage-controls");
+  const btnFacNewQuiz = document.getElementById("btn-fac-new-quiz");
+  const facLeaderboardBox = document.getElementById("fac-leaderboard-box");
+  const facLeaderboardList = document.getElementById("fac-leaderboard-list");
+
+  const stuArena = document.getElementById("stu-arena");
+  const stuStageMeta = document.getElementById("stu-stage-meta");
+  const stuStageTitle = document.getElementById("stu-stage-title");
+  const stuPointsPill = document.getElementById("stu-points-pill");
+  const stuTimerPill = document.getElementById("stu-timer-pill");
+  const stuProgressFill = document.getElementById("stu-progress-fill");
+  const stuStageBody = document.getElementById("stu-stage-body");
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2500);
+  }
+
+  function esc(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function apiPost(url, body) {
+    const headers = { "Content-Type": "application/json" };
+    if (state.facultyToken) headers["X-Faculty-Token"] = state.facultyToken;
+    const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+    return data;
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Could not read PDF file."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  btnBackClass.addEventListener("click", () => {
+    const qs = state.roomCode ? `/?room=${encodeURIComponent(state.roomCode)}` : "/";
+    window.location.href = qs;
+  });
+
+  function stopQuizPollingFallback() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function startQuizPollingFallback(queryString) {
+    if (state.pollTimer) return;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/snapshot?${queryString}`);
+        if (res.status === 403) {
+          stopQuizPollingFallback();
+          alert("You were removed from this class session by the faculty.");
+          window.location.href = "/";
+          return;
+        }
+        if (res.ok) {
+          const snap = await res.json();
+          state.quiz = snap.quiz || null;
+          renderArena();
+        }
+      } catch (_) {}
+    };
+    poll();
+    state.pollTimer = setInterval(poll, 2500);
+  }
+
+  function connectQuizStream() {
+    stopQuizPollingFallback();
+    if (state.es) state.es.close();
+    const qs = new URLSearchParams({
+      room: state.roomCode,
+      role: state.role === "faculty" ? "faculty" : "student",
+      clientId: state.clientId,
+      rollNo: state.rollNo || ""
+    });
+    if (state.role === "faculty" && state.facultyToken) {
+      qs.set("facultyToken", state.facultyToken);
+    }
+    const queryString = qs.toString();
+    const es = new EventSource(`/api/stream?${queryString}`);
+    state.es = es;
+
+    es.addEventListener("snapshot", (e) => {
+      stopQuizPollingFallback();
+      const snap = JSON.parse(e.data);
+      state.quiz = snap.quiz || null;
+      renderArena();
+    });
+
+    es.addEventListener("kicked", () => {
+      stopQuizPollingFallback();
+      alert("You were removed from this class session by the faculty.");
+      window.location.href = "/";
+    });
+
+    es.onerror = () => {
+      startQuizPollingFallback(queryString);
+    };
+  }
+
+  function updateTimers() {
+    const qz = state.quiz;
+    const updatePair = (pill, bar) => {
+      if (!qz || !qz.launched || qz.phase !== "question" || !qz.questionEndsAt) {
+        pill.textContent = qz && qz.phase === "reveal" ? "Reveal" : (qz && qz.phase === "finished" ? "Done" : `${qz?.timePerQuestion || 20}s`);
+        pill.classList.remove("urgent");
+        bar.style.width = qz && qz.phase === "reveal" ? "0%" : "100%";
+        return;
+      }
+      const totalMs = (qz.timePerQuestion || 20) * 1000;
+      const remainMs = Math.max(0, qz.questionEndsAt - Date.now());
+      const remainSec = Math.ceil(remainMs / 1000);
+      const pct = Math.max(0, Math.min(100, (remainMs / totalMs) * 100));
+      pill.textContent = remainSec > 0 ? `${remainSec}s` : "Time Up!";
+      pill.classList.toggle("urgent", remainSec <= 5);
+      bar.style.width = `${pct}%`;
+    };
+
+    if (state.role === "faculty") updatePair(facTimerPill, facProgressFill);
+    else updatePair(stuTimerPill, stuProgressFill);
+  }
+
+  function ensureTimerLoop() {
+    if (state.timerRaf) clearInterval(state.timerRaf);
+    updateTimers();
+    state.timerRaf = setInterval(updateTimers, 200);
+  }
+
+  function renderLeaderboardRows(list) {
+    if (!list || list.length === 0) return `<div class="empty-box">No scores recorded yet.</div>`;
+    return list.map((r, idx) => `
+      <div class="rt-podium-row ${idx < 3 ? `top-${idx + 1}` : ""}">
+        <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`} &nbsp; <strong class="mono">${esc(r.rollNo)}</strong></span>
+        <span class="mono">${r.points} pts · ${r.correctCount}/${r.answeredCount}</span>
+      </div>
+    `).join("");
+  }
+
+  function renderFacultyArena() {
+    const qz = state.quiz;
+    if (!qz) {
+      facGenCard.classList.remove("hidden");
+      facHostStage.classList.add("hidden");
+      return;
+    }
+
+    facGenCard.classList.add("hidden");
+    facHostStage.classList.remove("hidden");
+
+    const idx = qz.currentIndex || 0;
+    const total = qz.questionCount || qz.questions.length;
+    const q = qz.questions[idx];
+    const counts = qz.currentOptionCounts || [];
+
+    facStageTitle.textContent = qz.title;
+    facAnsweredPill.textContent = `${qz.currentAnsweredCount || 0} answered`;
+
+    if (!qz.launched) {
+      facStageMeta.textContent = `Draft Ready · ${total} Questions · ${qz.timePerQuestion}s/Q · ${qz.difficulty.toUpperCase()}`;
+    } else if (qz.phase === "finished") {
+      facStageMeta.textContent = `Quiz Finished · Final Podium`;
+    } else {
+      facStageMeta.textContent = `Question ${idx + 1} of ${total} · ${qz.phase === "reveal" ? "Answer Revealed" : "Live Countdown"}`;
+    }
+
+    if (qz.phase === "finished") {
+      facStageBody.innerHTML = `
+        <div class="rt-question-banner">
+          <h2>🎉 Quiz Complete! Final Standings</h2>
+          <p class="muted" style="margin-top: 6px;">Top performers based on accuracy + answer speed.</p>
+        </div>
+      `;
+    } else if (q) {
+      const showCorrect = qz.phase === "reveal" || !qz.launched;
+      facStageBody.innerHTML = `
+        <div class="rt-question-banner">
+          <div class="muted" style="margin-bottom: 6px;">${q.type === "multiple" ? "MULTI-SELECT (Select all correct)" : q.type === "truefalse" ? "TRUE OR FALSE" : "SINGLE CORRECT"}</div>
+          <h2>${esc(q.prompt)}</h2>
+        </div>
+        <div class="rt-tiles">
+          ${q.options.map((opt, oi) => {
+            const isCorrect = Array.isArray(q.correctIndices) && q.correctIndices.includes(oi);
+            const cls = showCorrect ? (isCorrect ? "is-correct" : (qz.launched ? "dimmed" : "")) : "";
+            return `
+              <div class="rt-tile rt-tile-${oi % 4} ${cls}" style="cursor: default;">
+                <span class="rt-shape">${SHAPES[oi % 5]}</span>
+                <span>${esc(opt)}</span>
+                <span class="rt-tile-count">${counts[oi] || 0}</span>
+              </div>
+            `;
+          }).join("")}
+        </div>
+        ${showCorrect && q.explanation ? `<div class="quiz-q-explain" style="margin-top: 12px;">💡 ${esc(q.explanation)}</div>` : ""}
+      `;
+    }
+
+    const ctrlBtns = [];
+    if (!qz.launched) {
+      ctrlBtns.push(`<button type="button" class="btn btn-lav" data-qctrl="start">🚀 Start Live Question 1</button>`);
+    } else if (qz.phase === "question") {
+      ctrlBtns.push(`<button type="button" class="btn btn-mint" data-qctrl="reveal">Show Answer &amp; Podium</button>`);
+      ctrlBtns.push(`<button type="button" class="btn btn-soft" data-qctrl="finish">End Quiz</button>`);
+    } else if (qz.phase === "reveal") {
+      if (idx + 1 < total) {
+        ctrlBtns.push(`<button type="button" class="btn btn-lav" data-qctrl="next">Next Question (${idx + 2}/${total}) →</button>`);
+      } else {
+        ctrlBtns.push(`<button type="button" class="btn btn-mint" data-qctrl="finish">🏆 Show Final Podium</button>`);
+      }
+    } else if (qz.phase === "finished") {
+      ctrlBtns.push(`<button type="button" class="btn btn-lav" data-qctrl="restart">↻ Replay From Q1</button>`);
+    }
+    facStageControls.innerHTML = ctrlBtns.join("");
+
+    facStageControls.querySelectorAll("[data-qctrl]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const act = btn.dataset.qctrl;
+        btn.disabled = true;
+        try {
+          if (act === "restart") {
+            const res = await apiPost("/api/quiz/launch", { roomCode: state.roomCode, reset: true, launched: true });
+            state.quiz = res.quiz;
+          } else {
+            const res = await apiPost("/api/quiz/control", { roomCode: state.roomCode, action: act });
+            state.quiz = res.quiz;
+          }
+          renderArena();
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    const lb = qz.leaderboard || [];
+    if (lb.length > 0 && (qz.phase === "reveal" || qz.phase === "finished" || qz.launched)) {
+      facLeaderboardBox.classList.remove("hidden");
+      facLeaderboardList.innerHTML = renderLeaderboardRows(lb);
+    } else {
+      facLeaderboardBox.classList.add("hidden");
+    }
+
+    ensureTimerLoop();
+  }
+
+  function renderStudentArena() {
+    const qz = state.quiz;
+    stuPointsPill.textContent = `${qz?.myPoints || 0} pts`;
+
+    if (!qz || !qz.launched) {
+      stuStageMeta.textContent = `Room ${state.roomCode} · Roll ${state.rollNo}`;
+      stuStageTitle.textContent = "Waiting for Faculty to Launch Quiz...";
+      stuStageBody.innerHTML = `
+        <div class="rt-question-banner ai-card-pulse">
+          <h2>✦ Get Ready!</h2>
+          <p class="muted" style="margin-top: 8px;">As soon as faculty starts the quiz, questions will appear here live with a countdown timer.</p>
+        </div>
+      `;
+      ensureTimerLoop();
+      return;
+    }
+
+    const idx = qz.currentIndex || 0;
+    const total = qz.questionCount || qz.questions.length;
+    const q = qz.questions[idx];
+    if (q && state.lastQuestionId !== q.id) {
+      state.lastQuestionId = q.id;
+      state.multiSelected.clear();
+    }
+
+    stuStageTitle.textContent = qz.title;
+
+    if (qz.phase === "finished") {
+      stuStageMeta.textContent = `Quiz Complete · Rank ${qz.myRank ? `#${qz.myRank}` : "-"}`;
+      stuStageBody.innerHTML = `
+        <div class="rt-question-banner">
+          <h2>🏆 Final Score: ${qz.myPoints || 0} pts</h2>
+          <p class="muted" style="margin-top: 6px;">${qz.myRank ? `You finished #${qz.myRank} in ${esc(state.roomCode)}!` : "Thanks for playing!"}</p>
+        </div>
+        <h3 style="font-size: 0.96rem; margin-bottom: 8px;">Top Leaderboard</h3>
+        <div class="rt-podium">${renderLeaderboardRows(qz.leaderboard || [])}</div>
+      `;
+      ensureTimerLoop();
+      return;
+    }
+
+    if (!q) return;
+
+    const myAns = qz.myQuestionAnswer;
+    const isReveal = qz.phase === "reveal";
+    stuStageMeta.textContent = `Question ${idx + 1} of ${total} · ${qz.timePerQuestion}s Timer`;
+
+    if (isReveal) {
+      const bannerMsg = myAns
+        ? (myAns.isCorrect ? `✅ Correct! +${myAns.points} pts` : "❌ Missed this round — check the highlighted answer!")
+        : "⌛ Time's up!";
+      stuStageBody.innerHTML = `
+        <div class="rt-question-banner">
+          <div class="role-kicker">${bannerMsg}</div>
+          <h2>${esc(q.prompt)}</h2>
+        </div>
+        <div class="rt-tiles">
+          ${q.options.map((opt, oi) => {
+            const isCorrect = Array.isArray(q.correctIndices) && q.correctIndices.includes(oi);
+            const wasPicked = myAns && myAns.selectedIndices.includes(oi);
+            return `
+              <div class="rt-tile rt-tile-${oi % 4} ${isCorrect ? "is-correct" : "dimmed"} ${wasPicked ? "selected" : ""}" style="cursor: default;">
+                <span class="rt-shape">${isCorrect ? "✓" : SHAPES[oi % 5]}</span>
+                <span>${esc(opt)}</span>
+              </div>
+            `;
+          }).join("")}
+        </div>
+        ${q.explanation ? `<div class="quiz-q-explain" style="margin-top: 12px;">💡 ${esc(q.explanation)}</div>` : ""}
+        <div style="margin-top: 16px;">
+          <h3 style="font-size: 0.92rem; margin-bottom: 8px;">Live Standings ${qz.myRank ? `(Your Rank: #${qz.myRank})` : ""}</h3>
+          <div class="rt-podium">${renderLeaderboardRows((qz.leaderboard || []).slice(0, 5))}</div>
+        </div>
+      `;
+      ensureTimerLoop();
+      return;
+    }
+
+    // Active Question phase (choices recorded now, decision & points wait until timer ends)
+    const isMulti = q.type === "multiple";
+    const pendingPicked = myAns ? myAns.selectedIndices : [];
+    if (myAns && !isMulti) {
+      stuStageBody.innerHTML = `
+        <div class="rt-question-banner ai-card-pulse">
+          <div class="role-kicker">Selection Recorded · Awaiting Timer</div>
+          <h2>Decision &amp; points will be calculated once the timer finishes!</h2>
+          <p class="muted" style="margin-top: 8px;">Tap any option below if you want to change your choice before 0s.</p>
+        </div>
+        <div class="rt-tiles">
+          ${q.options.map((opt, oi) => `
+            <button type="button" class="rt-tile rt-tile-${oi % 4} ${pendingPicked.includes(oi) ? "selected" : ""}" data-stu-opt="${oi}">
+              <span class="rt-shape">${SHAPES[oi % 5]}</span>
+              <span>${esc(opt)}</span>
+            </button>
+          `).join("")}
+        </div>
+      `;
+    } else {
+      stuStageBody.innerHTML = `
+        <div class="rt-question-banner">
+          <div class="muted" style="margin-bottom: 6px;">${isMulti ? "MULTI-SELECT · Select options & save before timer ends" : "SELECT YOUR ANSWER BEFORE THE TIMER FINISHES"}</div>
+          <h2>${esc(q.prompt)}</h2>
+        </div>
+        <div class="rt-tiles">
+          ${q.options.map((opt, oi) => {
+            const picked = isMulti ? (state.multiSelected.size ? state.multiSelected.has(oi) : pendingPicked.includes(oi)) : pendingPicked.includes(oi);
+            return `
+              <button type="button" class="rt-tile rt-tile-${oi % 4} ${picked ? "selected" : ""}" data-stu-opt="${oi}">
+                <span class="rt-shape">${SHAPES[oi % 5]}</span>
+                <span>${esc(opt)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+        ${isMulti ? `
+          <div style="display: flex; justify-content: center; margin-top: 16px;">
+            <button type="button" class="btn btn-lav" id="btn-stu-lock-multi">${myAns ? "Update Saved Selection" : `Save Selection (${state.multiSelected.size} selected)`}</button>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    async function submitStudentAnswer(selectedIndices) {
+      try {
+        const res = await apiPost("/api/quiz/answer", {
+          roomCode: state.roomCode,
+          rollNo: state.rollNo,
+          questionId: q.id,
+          selectedIndices
+        });
+        state.quiz = res.quiz;
+        renderStudentArena();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    stuStageBody.querySelectorAll("[data-stu-opt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const oi = Number(btn.dataset.stuOpt);
+        if (isMulti) {
+          if (state.multiSelected.has(oi)) state.multiSelected.delete(oi);
+          else state.multiSelected.add(oi);
+          renderStudentArena();
+        } else {
+          submitStudentAnswer([oi]);
+        }
+      });
+    });
+
+    if (isMulti) {
+      const lockBtn = document.getElementById("btn-stu-lock-multi");
+      lockBtn.addEventListener("click", () => {
+        if (state.multiSelected.size === 0) {
+          showToast("Tap at least one option first!");
+          return;
+        }
+        submitStudentAnswer(Array.from(state.multiSelected).sort((a, b) => a - b));
+      });
+    }
+
+    ensureTimerLoop();
+  }
+
+  function renderArena() {
+    quizRoomBadge.textContent = `Room ${state.roomCode || "----"}`;
+    quizRoleBadge.textContent = state.role === "faculty" ? "Faculty Host" : `Student · ${state.rollNo}`;
+
+    if (state.role === "faculty") {
+      facArena.classList.remove("hidden");
+      stuArena.classList.add("hidden");
+      renderFacultyArena();
+    } else {
+      stuArena.classList.remove("hidden");
+      facArena.classList.add("hidden");
+      renderStudentArena();
+    }
+  }
+
+  // Faculty Generator Form
+  function setQuizPdfFile(file) {
+    if (!file) {
+      state.quizFile = null;
+      quizPdfLabel.textContent = "Drop lecture PDF here or click to browse (max 5MB)";
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
+      quizGenStatus.textContent = "Please select a PDF file.";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      quizGenStatus.textContent = "PDF must be 5 MB or smaller.";
+      return;
+    }
+    quizGenStatus.textContent = "";
+    state.quizFile = file;
+    quizPdfLabel.textContent = `${file.name}`;
+  }
+
+  quizPdfInput.addEventListener("change", () => setQuizPdfFile(quizPdfInput.files[0] || null));
+  quizDropzone.addEventListener("dragover", (e) => { e.preventDefault(); quizDropzone.classList.add("dragover"); });
+  quizDropzone.addEventListener("dragleave", () => quizDropzone.classList.remove("dragover"));
+  quizDropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    quizDropzone.classList.remove("dragover");
+    if (e.dataTransfer?.files?.[0]) setQuizPdfFile(e.dataTransfer.files[0]);
+  });
+
+  quizGenForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    quizGenStatus.textContent = "";
+    const file = state.quizFile || quizPdfInput.files[0] || null;
+    const topicText = quizTopicText.value.trim();
+    if (!file && topicText.length < 3) {
+      quizGenStatus.textContent = "Drop a PDF or enter a topic / notes first.";
+      return;
+    }
+    btnGenerateQuiz.disabled = true;
+    btnGenerateQuiz.textContent = "✦ Generating with Gemini...";
+    try {
+      let dataBase64 = "";
+      let fileName = "";
+      if (file) {
+        dataBase64 = await readFileAsBase64(file);
+        fileName = file.name;
+      }
+      const res = await apiPost("/api/quiz/generate", {
+        roomCode: state.roomCode,
+        title: quizTitleInput.value.trim(),
+        topicText,
+        fileName,
+        dataBase64,
+        difficulty: quizDifficulty.value,
+        count: Number(quizCount.value),
+        questionModel: quizModel.value,
+        timePerQuestion: Number(quizSeconds.value),
+        autoLaunch: false
+      });
+      state.quiz = res.quiz;
+      renderArena();
+      showToast("Quiz generated! Ready to host live.");
+    } catch (err) {
+      quizGenStatus.textContent = err.message;
+    } finally {
+      btnGenerateQuiz.disabled = false;
+      btnGenerateQuiz.textContent = "✦ Generate AI Quiz";
+    }
+  });
+
+  btnFacNewQuiz.addEventListener("click", async () => {
+    try {
+      await apiPost("/api/quiz/close", { roomCode: state.roomCode });
+      state.quiz = null;
+      renderArena();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Direct link Auth fallback
+  quizAuthForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    quizAuthError.classList.add("hidden");
+    const room = quizAuthRoom.value.trim().toUpperCase();
+    const cred = quizAuthCred.value.trim();
+    try {
+      if (state.role === "faculty") {
+        const res = await apiPost("/api/faculty/auth", { roomCode: room, pin: cred });
+        state.roomCode = res.roomCode;
+        state.facultyToken = res.token;
+        state.facultyName = res.facultyName || "Faculty";
+      } else {
+        const res = await apiPost("/api/student/enter", { roomCode: room, rollNo: cred, clientId: state.clientId });
+        state.roomCode = res.roomCode;
+        state.rollNo = res.rollNo;
+      }
+      quizAuthCard.classList.add("hidden");
+      connectQuizStream();
+    } catch (err) {
+      quizAuthError.textContent = err.message;
+      quizAuthError.classList.remove("hidden");
+    }
+  });
+
+  (function init() {
+    if (!state.roomCode || (state.role === "faculty" && !state.facultyToken) || (state.role === "student" && !state.rollNo)) {
+      quizAuthCard.classList.remove("hidden");
+      quizAuthRoom.value = state.roomCode;
+      if (state.role === "faculty") {
+        quizAuthTitle.textContent = "Faculty Quiz Studio Login";
+        quizAuthSub.textContent = "Enter Room Code and Faculty Code to host the live AI quiz.";
+        quizAuthCredLabel.textContent = "Faculty Code";
+        quizAuthCred.type = "password";
+      } else {
+        quizAuthTitle.textContent = "Join Timed Quiz Arena";
+        quizAuthSub.textContent = "Enter your Room Code and Roll Number to play live.";
+        quizAuthCredLabel.textContent = "Roll No";
+        quizAuthCred.type = "text";
+      }
+      return;
+    }
+    connectQuizStream();
+  })();
+})();

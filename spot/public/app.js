@@ -52,6 +52,9 @@
     items: [],
     resources: [],
     review: null,
+    quiz: null,
+    quizAnswers: {},
+    quizFile: null,
     selectedRating: 0,
     selectedReviewTags: new Set(),
     rectifiedAlertIds: new Set(),
@@ -62,8 +65,10 @@
     adminData: null,
     adminTab: "classes",
     primaryUrl: "",
+    setupKeyRequired: false,
     soundOn: true,
-    es: null
+    es: null,
+    pollTimer: null
   };
 
   // Core Layout Elements
@@ -74,6 +79,14 @@
   const btnExitRole = document.getElementById("btn-exit-role");
 
   const roleGate = document.getElementById("role-gate");
+  const gatePanelHero = document.getElementById("gate-panel-hero");
+  const gatePanelRoles = document.getElementById("gate-panel-roles");
+  const gatePanelWhy = document.getElementById("gate-panel-why");
+  const btnStartSession = document.getElementById("btn-start-session");
+  const btnWhySpot = document.getElementById("btn-why-spot");
+  const btnRolesBack = document.getElementById("btn-roles-back");
+  const btnWhyBack = document.getElementById("btn-why-back");
+  const btnWhyStart = document.getElementById("btn-why-start");
   const chooseStudentBtn = document.getElementById("choose-student");
   const chooseFacultyBtn = document.getElementById("choose-faculty");
   const chooseAdminBtn = document.getElementById("choose-admin");
@@ -109,6 +122,8 @@
   const adminSignupName = document.getElementById("admin-signup-name");
   const adminSignupUser = document.getElementById("admin-signup-user");
   const adminSignupPass = document.getElementById("admin-signup-pass");
+  const adminSetupKeyField = document.getElementById("admin-setup-key-field");
+  const adminSignupSetupKey = document.getElementById("admin-signup-setup-key");
   const adminSignupError = document.getElementById("admin-signup-error");
 
   const studentView = document.getElementById("student-view");
@@ -128,6 +143,15 @@
   const reviewComment = document.getElementById("review-comment");
   const btnSubmitReview = document.getElementById("btn-submit-review");
   const reviewError = document.getElementById("review-error");
+  const studentAiAnswersCard = document.getElementById("student-ai-answers-card");
+  const stuAiAnswersCount = document.getElementById("stu-ai-answers-count");
+  const stuAiAnswersList = document.getElementById("stu-ai-answers-list");
+  const studentQuizCard = document.getElementById("student-quiz-card");
+  const stuQuizMeta = document.getElementById("stu-quiz-meta");
+  const stuQuizTitle = document.getElementById("stu-quiz-title");
+  const stuQuizBadge = document.getElementById("stu-quiz-badge");
+  const stuQuizDesc = document.getElementById("stu-quiz-desc");
+  const btnOpenStudentQuiz = document.getElementById("btn-open-student-quiz");
 
   const btnTypeMistake = document.getElementById("btn-type-mistake");
   const btnTypeDoubt = document.getElementById("btn-type-doubt");
@@ -149,7 +173,7 @@
   const studentsModalCount = document.getElementById("students-modal-count");
   const studentsClose = document.getElementById("students-close");
   const facStudentsList = document.getElementById("fac-students-list");
-  const facAlertCount = document.getElementById("fac-alert-count");
+  const btnPodiumQuizStudio = document.getElementById("btn-podium-quiz-studio");
   const btnCopyLink = document.getElementById("btn-copy-link");
   const btnSoundToggle = document.getElementById("btn-sound-toggle");
   const btnPauseMistakes = document.getElementById("btn-pause-mistakes");
@@ -158,9 +182,11 @@
   const btnReviewToggle = document.getElementById("btn-review-toggle");
   const btnNewRoom = document.getElementById("btn-new-room");
   const facReviewPanel = document.getElementById("fac-review-panel");
+  const btnAiAnswerAll = document.getElementById("btn-ai-answer-all");
   const facReviewAvg = document.getElementById("fac-review-avg");
   const facReviewCount = document.getElementById("fac-review-count");
   const facReviewTags = document.getElementById("fac-review-tags");
+  const facAiDoubtStatus = document.getElementById("fac-ai-doubt-status");
   const facReviewComments = document.getElementById("fac-review-comments");
   const urgentBanner = document.getElementById("urgent-banner");
   const urgentBannerTitle = document.getElementById("urgent-banner-title");
@@ -170,6 +196,7 @@
   const facMistakesPanel = document.getElementById("fac-mistakes-panel");
   const facDoubtsPanel = document.getElementById("fac-doubts-panel");
   const facSharePanel = document.getElementById("fac-share-panel");
+  const facQuizPanel = document.getElementById("fac-quiz-panel");
   const tabMistakesCount = document.getElementById("tab-mistakes-count");
   const tabFacDoubtsCount = document.getElementById("tab-fac-doubts-count");
   const facMistakesBadge = document.getElementById("fac-mistakes-badge");
@@ -190,11 +217,19 @@
   const resStatus = document.getElementById("res-status");
   const btnShareResource = document.getElementById("btn-share-resource");
 
-  // Admin UI
-  const admCountClasses = document.getElementById("adm-count-classes");
-  const admCountFaculties = document.getElementById("adm-count-faculties");
-  const admCountStudents = document.getElementById("adm-count-students");
-  const admCountAdmins = document.getElementById("adm-count-admins");
+  // Faculty AI Quiz Studio Launcher UI
+  const facQuizBadge = document.getElementById("fac-quiz-badge");
+  const facQuizStudioStatus = document.getElementById("fac-quiz-studio-status");
+  const facQuizStudioSub = document.getElementById("fac-quiz-studio-sub");
+  const btnOpenFacultyQuiz = document.getElementById("btn-open-faculty-quiz");
+
+  // Admin & Session Admin UI
+  const admRoleSubtitle = document.getElementById("adm-role-subtitle");
+  const tabAdmSessions = document.getElementById("tab-adm-sessions");
+  const tabAdmFaculties = document.getElementById("tab-adm-faculties");
+  const tabAdmStudents = document.getElementById("tab-adm-students");
+  const tabAdmAdmins = document.getElementById("tab-adm-admins");
+  const admCreateSessionCard = document.getElementById("adm-create-session-card");
 
   const admClassForm = document.getElementById("adm-class-form");
   const admClsName = document.getElementById("adm-cls-name");
@@ -217,6 +252,7 @@
 
   const admAssignForm = document.getElementById("adm-assign-form");
   const admNewName = document.getElementById("adm-new-name");
+  const admNewCollege = document.getElementById("adm-new-college");
   const admNewUser = document.getElementById("adm-new-user");
   const admNewPass = document.getElementById("adm-new-pass");
   const admAdminsList = document.getElementById("adm-admins-list");
@@ -280,9 +316,32 @@
     } catch (_) {}
   }
 
-  function showScreen(screen) {
+  function showGateSubView(sub) {
+    const panels = {
+      hero: gatePanelHero,
+      roles: gatePanelRoles,
+      why: gatePanelWhy
+    };
+    for (const [key, el] of Object.entries(panels)) {
+      if (!el) continue;
+      if (key === sub) {
+        el.classList.remove("hidden", "panel-swap-in");
+        void el.offsetWidth;
+        el.classList.add("panel-swap-in");
+      } else {
+        el.classList.add("hidden");
+        el.classList.remove("panel-swap-in");
+      }
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function showScreen(screen, gateSub = "hero") {
     state.screen = screen;
     roleGate.classList.toggle("hidden", screen !== "gate");
+    if (screen === "gate") {
+      showGateSubView(gateSub);
+    }
     studentAuth.classList.toggle("hidden", screen !== "student-auth");
     facultyAuth.classList.toggle("hidden", screen !== "faculty-auth");
     adminAuth.classList.toggle("hidden", screen !== "admin-auth");
@@ -469,6 +528,18 @@
               <span class="item-time">${formatTime(it.createdAt)}</span>
             </div>
             <div class="item-text">${esc(it.text)}</div>
+            ${it.facultyAnswer ? `
+              <div class="fac-answer-box">
+                <span class="fac-answer-label">Faculty Reply (${esc(it.facultyAnswer.author || "Faculty")})</span>
+                <div class="ai-answer-text">${esc(it.facultyAnswer.text)}</div>
+              </div>
+            ` : ""}
+            ${it.aiAnswer ? `
+              <div class="ai-answer-box">
+                <span class="ai-answer-label">Private AI Answer · Only you see this</span>
+                <div class="ai-answer-text">${esc(it.aiAnswer.text)}</div>
+              </div>
+            ` : ""}
             <div class="item-foot">
               <span class="item-author">${esc(it.author)} · ${voteLabel}</span>
               ${it.status !== "resolved" ? `
@@ -487,7 +558,64 @@
     }
 
     renderResourcesList(studentResourcesList, false);
+    renderStudentAiAnswers(doubts);
     renderStudentReview();
+    renderStudentQuizCard();
+  }
+
+  function renderStudentAiAnswers(doubts) {
+    const answeredMine = (doubts || []).filter((it) => it.aiAnswer && it.aiAnswer.text);
+    if (answeredMine.length === 0) {
+      studentAiAnswersCard.classList.add("hidden");
+      stuAiAnswersList.innerHTML = "";
+      return;
+    }
+    studentAiAnswersCard.classList.remove("hidden");
+    stuAiAnswersCount.textContent = String(answeredMine.length);
+    stuAiAnswersList.innerHTML = answeredMine.map((it) => `
+      <article class="item-card doubt">
+        <div class="item-top">
+          <div class="item-label">
+            <span>Your Unanswered Doubt</span>
+          </div>
+          <span class="item-time">${formatTime(it.createdAt)}</span>
+        </div>
+        <div class="item-text">${esc(it.text)}</div>
+        <div class="ai-answer-box">
+          <span class="ai-answer-label">Gemini AI Private Explanation</span>
+          <div class="ai-answer-text">${esc(it.aiAnswer.text)}</div>
+        </div>
+      </article>
+    `).join("");
+  }
+
+  function quizTypeLabel(t) {
+    if (t === "multiple") return "Multiple Choice (Select all)";
+    if (t === "truefalse") return "True / False";
+    return "Single Correct";
+  }
+
+  function renderStudentQuizCard() {
+    const qz = state.quiz;
+    if (!qz || !qz.launched) {
+      studentQuizCard.classList.add("hidden");
+      return;
+    }
+    studentQuizCard.classList.remove("hidden");
+
+    const qNum = (qz.currentIndex || 0) + 1;
+    stuQuizMeta.textContent = `${String(qz.difficulty || "medium").toUpperCase()} · ${qz.questionCount} Questions · ${qz.timePerQuestion || 20}s timer`;
+    stuQuizTitle.textContent = qz.title || "Live Timed Quiz";
+
+    if (qz.phase === "finished") {
+      stuQuizBadge.innerHTML = `<span class="count-pill count-mint">Finished · ${qz.myPoints || 0} pts</span>`;
+      stuQuizDesc.textContent = "Quiz finished! Open the arena to view your final rank and podium.";
+      btnOpenStudentQuiz.textContent = "View Quiz Podium →";
+    } else {
+      stuQuizBadge.innerHTML = `<span class="count-pill count-lav">Live Q${qNum}/${qz.questionCount}</span>`;
+      stuQuizDesc.textContent = `Question ${qNum} of ${qz.questionCount} is running in the interactive Real Timed Quiz Arena.`;
+      btnOpenStudentQuiz.textContent = "Enter Real Timed Quiz →";
+    }
   }
 
   function renderStudentReview() {
@@ -537,14 +665,36 @@
           <span class="item-time">${formatTime(it.createdAt)}</span>
         </div>
         <div class="item-text">${esc(it.text)}</div>
+        ${it.facultyAnswer ? `
+          <div class="fac-answer-box">
+            <span class="fac-answer-label">Faculty Reply (${esc(it.facultyAnswer.author || "Faculty")})</span>
+            <div class="ai-answer-text">${esc(it.facultyAnswer.text)}</div>
+          </div>
+        ` : ""}
+        ${it.aiAnswer ? `
+          <div class="ai-answer-box">
+            <span class="ai-answer-label">Sent privately to student by Gemini AI</span>
+            <div class="ai-answer-text">${esc(it.aiAnswer.text)}</div>
+          </div>
+        ` : ""}
         ${it.status !== "resolved" ? `
           <div class="item-foot">
             <span></span>
             <div class="fac-actions">
+              ${it.type === "doubt" ? `<button type="button" class="btn btn-soft btn-sm" data-fac-reply-toggle="${it.id}">Write Answer</button>` : ""}
+              ${it.type === "doubt" && !it.aiAnswer ? `<button type="button" class="btn btn-lav btn-sm" data-fac-ai-single="${it.id}">✦ AI Answer</button>` : ""}
               ${it.status === "active" ? `<button type="button" class="btn btn-soft btn-sm" data-status="${it.id}:checking">Checking</button>` : ""}
               <button type="button" class="btn btn-mint btn-sm" data-status="${it.id}:resolved">${resolveLabel}</button>
             </div>
           </div>
+          ${it.type === "doubt" ? `
+            <div class="fac-reply-drawer hidden" id="fac-reply-wrap-${esc(it.id)}">
+              <textarea rows="2" maxlength="1000" id="fac-reply-input-${esc(it.id)}" placeholder="Write your answer to this student doubt..."></textarea>
+              <div class="fac-reply-actions">
+                <button type="button" class="btn btn-mint btn-sm" data-fac-reply-send="${esc(it.id)}">Send Answer</button>
+              </div>
+            </div>
+          ` : ""}
         ` : ""}
       </article>
     `;
@@ -565,7 +715,6 @@
     const resolvedDoubts = state.items.filter((it) => it.type === "doubt" && it.status === "resolved");
     const allDoubts = [...activeDoubts, ...resolvedDoubts];
 
-    facAlertCount.textContent = String(activeMistakes.length);
     facMistakesBadge.textContent = String(activeMistakes.length);
     facDoubtsBadge.textContent = String(activeDoubts.length);
     facResourcesBadge.textContent = String(state.resources.length);
@@ -621,18 +770,53 @@
       btn.addEventListener("click", () => blockStudentRoll(btn.dataset.block));
     });
 
+    document.querySelectorAll("[data-fac-reply-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const drawer = document.getElementById(`fac-reply-wrap-${btn.dataset.facReplyToggle}`);
+        if (drawer) drawer.classList.toggle("hidden");
+      });
+    });
+
+    document.querySelectorAll("[data-fac-reply-send]").forEach((btn) => {
+      btn.addEventListener("click", () => sendFacultyDoubtAnswer(btn.dataset.facReplySend, btn));
+    });
+
+    document.querySelectorAll("[data-fac-ai-single]").forEach((btn) => {
+      btn.addEventListener("click", () => sendAiDoubtAnswer(btn.dataset.facAiSingle, btn));
+    });
+
     if (!studentsModal.classList.contains("hidden")) {
       renderStudentsModal();
     }
 
     renderFacultyReviewPanel();
+    renderFacultyQuizPanel();
+  }
+
+  function renderFacultyQuizPanel() {
+    const qz = state.quiz;
+    if (!qz) {
+      facQuizBadge.textContent = "Real Timed Arena";
+      facQuizStudioStatus.textContent = "Launch an expressive, per-question Real Timed AI quiz";
+      facQuizStudioSub.textContent = "Upload a lecture PDF or enter any topic — configure difficulty, seconds per question, and run live rounds on a dedicated full-screen arena page.";
+      return;
+    }
+    const qNum = (qz.currentIndex || 0) + 1;
+    facQuizBadge.textContent = qz.launched ? `Live Q${qNum}/${qz.questionCount}` : "Draft Ready";
+    facQuizStudioStatus.textContent = `${qz.title} (${qz.questionCount} Qs · ${qz.timePerQuestion || 20}s/question)`;
+    facQuizStudioSub.textContent = qz.launched
+      ? `Currently ${qz.phase === "finished" ? "Finished" : "Live"} · ${qz.currentAnsweredCount || 0} answers on current question. Click to control the live stage.`
+      : "Draft quiz generated by Gemini AI. Open AI Quiz Studio to start the live timed countdown.";
   }
 
   function renderFacultyReviewPanel() {
     const rev = state.review;
     const isOpen = Boolean(rev && rev.open);
-    btnReviewToggle.textContent = isOpen ? "Close Review" : "End & Review";
+    btnReviewToggle.textContent = isOpen ? "Close Session" : "End Session";
     btnReviewToggle.classList.toggle("active", isOpen);
+
+    const unresolvedDoubts = state.items.filter((it) => it.type === "doubt" && it.status !== "resolved" && !it.aiAnswer);
+    btnAiAnswerAll.classList.toggle("hidden", !(isOpen && unresolvedDoubts.length > 0));
 
     if (!rev || (!isOpen && rev.totalReviews === 0)) {
       facReviewPanel.classList.add("hidden");
@@ -646,6 +830,14 @@
     facReviewTags.innerHTML = tagEntries.length
       ? tagEntries.map(([tag, cnt]) => `<span class="review-summary-chip">${esc(tag)} (${cnt})</span>`).join("")
       : `<span class="muted">${isOpen ? "Waiting for student ratings..." : "No tags selected."}</span>`;
+
+    if (rev.aiDoubtStatus && rev.aiDoubtStatus.message) {
+      facAiDoubtStatus.textContent = rev.aiDoubtStatus.message;
+      facAiDoubtStatus.classList.remove("hidden");
+    } else {
+      facAiDoubtStatus.textContent = "";
+      facAiDoubtStatus.classList.add("hidden");
+    }
 
     const comments = rev.comments || [];
     facReviewComments.innerHTML = comments.length
@@ -683,24 +875,53 @@
     });
   }
 
+  function setActiveAdminTab(tabName) {
+    document.querySelectorAll("[data-adm-tab]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.admTab === tabName);
+    });
+    ["classes", "faculties", "students", "admins"].forEach((p) => {
+      document.getElementById(`adm-panel-${p}`).classList.toggle("hidden", p !== tabName);
+    });
+    state.adminTab = tabName;
+  }
+
+  function applyAdminRoleVisibility() {
+    const isCreator = state.adminUser && state.adminUser.role === "creator";
+    admRoleSubtitle.textContent = isCreator
+      ? "App Creator · Assign & Govern College Session Admins"
+      : `College Session Admin · ${state.adminUser?.collegeName || "Campus"}`;
+
+    tabAdmFaculties.classList.toggle("hidden", isCreator);
+    tabAdmStudents.classList.toggle("hidden", isCreator);
+    admCreateSessionCard.classList.toggle("hidden", isCreator);
+    tabAdmAdmins.classList.toggle("hidden", !isCreator);
+    tabAdmSessions.textContent = isCreator ? "Monitor Sessions" : "Sessions";
+
+    if (isCreator && ["faculties", "students"].includes(state.adminTab)) {
+      setActiveAdminTab("admins");
+    } else if (!isCreator && state.adminTab === "admins") {
+      setActiveAdminTab("classes");
+    } else {
+      setActiveAdminTab(state.adminTab || (isCreator ? "admins" : "classes"));
+    }
+  }
+
   function renderAdminDashboard() {
     const d = state.adminData;
     if (!d) return;
 
-    admCountClasses.textContent = String(d.classes.length);
-    admCountFaculties.textContent = String(d.faculties.length);
-    admCountStudents.textContent = String(d.students.length);
-    admCountAdmins.textContent = String(d.admins.length);
+    applyAdminRoleVisibility();
+    const isCreator = state.adminUser && state.adminUser.role === "creator";
 
-    // Populate Faculty dropdown in Create Class
+    // Populate Faculty dropdown in Create Session
     admClsFaculty.innerHTML = `<option value="">-- Optional: Select Faculty --</option>` +
       d.faculties.map((f) => `<option value="${esc(f.id)}">${esc(f.name)} (${esc(f.department)} · Code ${esc(f.code)})</option>`).join("");
 
-    // Populate Class dropdown in Add Student
-    const classOpts = d.classes.map((c) => `<option value="${esc(c.roomCode)}">${esc(c.name)} (${esc(c.roomCode)})</option>`).join("");
-    admStuRoom.innerHTML = classOpts || `<option value="${esc(state.defaultRoomCode || "")}">Default (${esc(state.defaultRoomCode || "----")})</option>`;
+    // Populate Session dropdown in Add Student
+    const sessionOpts = d.classes.map((c) => `<option value="${esc(c.roomCode)}">${esc(c.name)} (${esc(c.roomCode)})</option>`).join("");
+    admStuRoom.innerHTML = sessionOpts || `<option value="${esc(state.defaultRoomCode || "")}">Default (${esc(state.defaultRoomCode || "----")})</option>`;
 
-    // Classes list
+    // Sessions list
     admClassesList.innerHTML = d.classes.length ? d.classes.map((c) => `
       <article class="admin-card-item">
         <div class="admin-card-top">
@@ -714,7 +935,7 @@
           </div>
           <div class="fac-actions">
             <button type="button" class="btn btn-soft btn-sm" data-adm-qr="${esc(c.roomCode)}">QR</button>
-            <button type="button" class="btn btn-soft btn-sm" data-adm-del-cls="${esc(c.roomCode)}">Delete</button>
+            ${!isCreator ? `<button type="button" class="btn btn-soft btn-sm" data-adm-del-cls="${esc(c.roomCode)}">Delete</button>` : ""}
           </div>
         </div>
         <div class="admin-card-meta">
@@ -723,7 +944,7 @@
           ${c.totalReviews ? `<span>· <strong>${Number(c.avgRating).toFixed(1)} ★</strong> (${c.totalReviews} reviews)</span>` : ""}
         </div>
       </article>
-    `).join("") : `<div class="empty-box">No custom classes created yet. Use the form to create a class session.</div>`;
+    `).join("") : `<div class="empty-box">No sessions created yet.${isCreator ? "" : " Use the form to create a session."}</div>`;
 
     // Faculties list
     admFacultiesList.innerHTML = d.faculties.length ? d.faculties.map((f) => `
@@ -748,7 +969,7 @@
           <div>
             <strong class="mono">${esc(s.rollNo)}</strong> · ${esc(s.name)}
             <div class="admin-card-meta">
-              <span>Class Room: <strong class="mono">${esc(s.roomCode)}</strong></span>
+              <span>Session Room: <strong class="mono">${esc(s.roomCode)}</strong></span>
             </div>
           </div>
           <button type="button" class="btn btn-soft btn-sm" data-adm-del-stu="${s.id}">Remove</button>
@@ -756,7 +977,7 @@
       </article>
     `).join("") : `<div class="empty-box">No students registered yet.</div>`;
 
-    // Admins list
+    // Admins list (App Creator + College Session Admins)
     admAdminsList.innerHTML = d.admins.map((a) => `
       <article class="admin-card-item">
         <div class="admin-card-top">
@@ -764,10 +985,14 @@
             <strong>${esc(a.name)}</strong>
             <div class="admin-card-meta">
               <span>${esc(a.username)}</span>
+              ${a.collegeName ? `<span>· ${esc(a.collegeName)}</span>` : ""}
               <span>· Added via ${esc(a.assignedBy)}</span>
             </div>
           </div>
-          <span class="thanks-tag">Admin</span>
+          <div class="fac-actions">
+            <span class="thanks-tag">${a.role === "creator" ? "App Creator" : "Session Admin"}</span>
+            ${isCreator && a.role !== "creator" ? `<button type="button" class="btn btn-soft btn-sm" data-adm-del-admin="${a.id}">Remove</button>` : ""}
+          </div>
         </div>
       </article>
     `).join("");
@@ -782,25 +1007,49 @@
 
     admClassesList.querySelectorAll("[data-adm-del-cls]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        await apiRequest(`/api/admin/classes/${encodeURIComponent(btn.dataset.admDelCls)}`, "DELETE");
-        await loadAdminDashboard();
-        showToast("Class removed");
+        try {
+          await apiRequest(`/api/admin/classes/${encodeURIComponent(btn.dataset.admDelCls)}`, "DELETE");
+          await loadAdminDashboard();
+          showToast("Session removed");
+        } catch (err) {
+          showToast(err.message);
+        }
       });
     });
 
     admFacultiesList.querySelectorAll("[data-adm-del-fac]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        await apiRequest(`/api/admin/faculties/${encodeURIComponent(btn.dataset.admDelFac)}`, "DELETE");
-        await loadAdminDashboard();
-        showToast("Faculty removed");
+        try {
+          await apiRequest(`/api/admin/faculties/${encodeURIComponent(btn.dataset.admDelFac)}`, "DELETE");
+          await loadAdminDashboard();
+          showToast("Faculty removed");
+        } catch (err) {
+          showToast(err.message);
+        }
       });
     });
 
     admStudentsList.querySelectorAll("[data-adm-del-stu]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        await apiRequest(`/api/admin/students/${encodeURIComponent(btn.dataset.admDelStu)}`, "DELETE");
-        await loadAdminDashboard();
-        showToast("Student removed");
+        try {
+          await apiRequest(`/api/admin/students/${encodeURIComponent(btn.dataset.admDelStu)}`, "DELETE");
+          await loadAdminDashboard();
+          showToast("Student removed");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    admAdminsList.querySelectorAll("[data-adm-del-admin]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/admin/admins/${encodeURIComponent(btn.dataset.admDelAdmin)}`, "DELETE");
+          await loadAdminDashboard();
+          showToast("Session Admin removed");
+        } catch (err) {
+          showToast(err.message);
+        }
       });
     });
   }
@@ -824,53 +1073,88 @@
     } else if (state.role === "admin") {
       identityPill.classList.remove("hidden", "student");
       identityPill.classList.add("admin");
-      identityPill.textContent = state.adminUser ? state.adminUser.name : "Admin";
+      const labelPrefix = state.adminUser?.role === "creator" ? "App Creator" : "Session Admin";
+      identityPill.textContent = state.adminUser ? `${labelPrefix} · ${state.adminUser.name}` : labelPrefix;
       renderAdminDashboard();
     }
   }
 
+  function stopPollingFallback() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function applySnapshot(snap) {
+    if (!snap) return;
+    state.roomCode = snap.roomCode;
+    if (snap.facultyName && !state.facultyName) state.facultyName = snap.facultyName;
+    state.pausedMistakes = Boolean(snap.pausedMistakes);
+    state.pausedDoubts = Boolean(snap.pausedDoubts);
+    state.connectedCount = snap.connectedCount;
+    state.students = snap.students || [];
+    state.blockedRolls = snap.blockedRolls || [];
+    state.items = snap.items || [];
+    state.resources = snap.resources || [];
+    state.review = snap.review || null;
+    state.quiz = snap.quiz || null;
+    renderWorkspace();
+  }
+
+  function startPollingFallback(queryParams) {
+    if (state.pollTimer) return;
+    const poll = async () => {
+      if (!state.role || state.role === "admin") {
+        stopPollingFallback();
+        return;
+      }
+      try {
+        const res = await fetch(`/api/snapshot?${queryParams}`);
+        if (res.status === 403) {
+          stopPollingFallback();
+          if (state.es) {
+            state.es.close();
+            state.es = null;
+          }
+          state.role = null;
+          state.items = [];
+          state.resources = [];
+          showScreen("student-auth");
+          studentAuthError.textContent = "You were removed from this session by the faculty.";
+          studentAuthError.classList.remove("hidden");
+          return;
+        }
+        if (res.ok) applySnapshot(await res.json());
+      } catch (_) {}
+    };
+    poll();
+    state.pollTimer = setInterval(poll, 3000);
+  }
+
   function connectStream(roomCode) {
+    stopPollingFallback();
     if (state.es) state.es.close();
     state.roomCode = roomCode;
-    let url = `/api/stream?room=${encodeURIComponent(roomCode)}&clientId=${encodeURIComponent(state.clientId)}`;
+    let queryParams = `room=${encodeURIComponent(roomCode)}&clientId=${encodeURIComponent(state.clientId)}`;
     if (state.role === "student" && state.rollNo) {
-      url += `&rollNo=${encodeURIComponent(state.rollNo)}`;
+      queryParams += `&rollNo=${encodeURIComponent(state.rollNo)}`;
     }
     if (state.role === "faculty" && state.facultyToken) {
-      url += `&facultyToken=${encodeURIComponent(state.facultyToken)}`;
+      queryParams += `&facultyToken=${encodeURIComponent(state.facultyToken)}`;
     }
-    const es = new EventSource(url);
+    const es = new EventSource(`/api/stream?${queryParams}`);
     state.es = es;
 
     es.addEventListener("snapshot", (e) => {
-      const snap = JSON.parse(e.data);
-      state.roomCode = snap.roomCode;
-      if (snap.facultyName && !state.facultyName) state.facultyName = snap.facultyName;
-      state.pausedMistakes = Boolean(snap.pausedMistakes);
-      state.pausedDoubts = Boolean(snap.pausedDoubts);
-      state.connectedCount = snap.connectedCount;
-      state.students = snap.students || [];
-      state.blockedRolls = snap.blockedRolls || [];
-      state.items = snap.items || [];
-      state.resources = snap.resources || [];
-      state.review = snap.review || null;
-      renderWorkspace();
+      stopPollingFallback();
+      applySnapshot(JSON.parse(e.data));
     });
 
     es.addEventListener("item_created", (e) => {
+      stopPollingFallback();
       const data = JSON.parse(e.data);
-      if (data.snapshot) {
-        state.roomCode = data.snapshot.roomCode;
-        if (data.snapshot.facultyName && !state.facultyName) state.facultyName = data.snapshot.facultyName;
-        state.pausedMistakes = Boolean(data.snapshot.pausedMistakes);
-        state.pausedDoubts = Boolean(data.snapshot.pausedDoubts);
-        state.connectedCount = data.snapshot.connectedCount;
-        state.students = data.snapshot.students || [];
-        state.blockedRolls = data.snapshot.blockedRolls || [];
-        state.items = data.snapshot.items || [];
-        state.resources = data.snapshot.resources || [];
-        state.review = data.snapshot.review || null;
-      }
+      if (data.snapshot) applySnapshot(data.snapshot);
       if (data.item && data.item.type === "mistake") {
         playAlertChime();
       }
@@ -878,6 +1162,7 @@
     });
 
     es.addEventListener("presence", (e) => {
+      stopPollingFallback();
       const data = JSON.parse(e.data);
       state.connectedCount = data.connectedCount;
       if (Array.isArray(data.students)) state.students = data.students;
@@ -888,6 +1173,7 @@
     });
 
     es.addEventListener("kicked", (e) => {
+      stopPollingFallback();
       const data = JSON.parse(e.data);
       if (state.es) {
         state.es.close();
@@ -900,6 +1186,10 @@
       studentAuthError.textContent = data.reason || "You were removed from this session by the faculty.";
       studentAuthError.classList.remove("hidden");
     });
+
+    es.onerror = () => {
+      startPollingFallback(queryParams);
+    };
   }
 
   async function apiRequest(url, method, body) {
@@ -1020,6 +1310,11 @@
     const info = await res.json();
     state.defaultRoomCode = info.defaultRoomCode || info.roomCode;
     state.primaryUrl = info.primaryUrl || `${location.origin}/?room=${info.roomCode}`;
+    state.setupKeyRequired = Boolean(info.setupKeyRequired);
+    if (adminSetupKeyField) {
+      adminSetupKeyField.classList.toggle("hidden", !state.setupKeyRequired);
+      if (adminSignupSetupKey) adminSignupSetupKey.required = state.setupKeyRequired;
+    }
     qrUrlText.textContent = state.primaryUrl;
     qrRoomCode.textContent = info.roomCode;
     return info;
@@ -1044,6 +1339,7 @@
       facMistakesPanel.classList.toggle("mobile-hide", target !== "mistakes");
       facDoubtsPanel.classList.toggle("mobile-hide", target !== "doubts");
       facSharePanel.classList.toggle("mobile-hide", target !== "share");
+      facQuizPanel.classList.toggle("mobile-hide", target !== "quiz");
     });
   });
 
@@ -1056,6 +1352,26 @@
       ["classes", "faculties", "students", "admins"].forEach((p) => {
         document.getElementById(`adm-panel-${p}`).classList.toggle("hidden", p !== t);
       });
+    });
+  });
+
+  document.querySelectorAll("[data-adm-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveAdminTab(btn.dataset.admTab));
+  });
+
+  // Gateway Full-Screen View Transitions (Hero <-> Start Session <-> Why Spot Orbit)
+  btnStartSession.addEventListener("click", () => showGateSubView("roles"));
+  btnWhySpot.addEventListener("click", () => showGateSubView("why"));
+  btnRolesBack.addEventListener("click", () => showGateSubView("hero"));
+  btnWhyBack.addEventListener("click", () => showGateSubView("hero"));
+  btnWhyStart.addEventListener("click", () => showGateSubView("roles"));
+
+  // Allow touch/click tap on circular Why Spot nodes in addition to hover
+  document.querySelectorAll(".sol-circle").forEach((circle) => {
+    circle.addEventListener("click", () => {
+      const wasActive = circle.classList.contains("is-active");
+      document.querySelectorAll(".sol-circle").forEach((c) => c.classList.remove("is-active"));
+      if (!wasActive) circle.classList.add("is-active");
     });
   });
 
@@ -1093,9 +1409,9 @@
     adminLoginUser.focus();
   });
 
-  studentBack.addEventListener("click", () => showScreen("gate"));
-  facultyBack.addEventListener("click", () => showScreen("gate"));
-  adminBack.addEventListener("click", () => showScreen("gate"));
+  studentBack.addEventListener("click", () => showScreen("gate", "roles"));
+  facultyBack.addEventListener("click", () => showScreen("gate", "roles"));
+  adminBack.addEventListener("click", () => showScreen("gate", "roles"));
 
   tabAdminLogin.addEventListener("click", () => {
     tabAdminLogin.classList.add("active");
@@ -1167,6 +1483,7 @@
       state.role = "admin";
       state.adminToken = res.token;
       state.adminUser = res.admin;
+      state.adminTab = res.admin?.role === "creator" ? "admins" : "classes";
       state.facultyToken = null;
       showScreen("admin");
       await loadAdminDashboard();
@@ -1184,16 +1501,18 @@
       const res = await apiPost("/api/admin/signup", {
         name: adminSignupName.value.trim(),
         username: adminSignupUser.value.trim(),
-        password: adminSignupPass.value
+        password: adminSignupPass.value,
+        setupKey: adminSignupSetupKey ? adminSignupSetupKey.value.trim() : ""
       });
       state.role = "admin";
       state.adminToken = res.token;
       state.adminUser = res.admin;
+      state.adminTab = "admins";
       state.facultyToken = null;
       showScreen("admin");
       await loadAdminDashboard();
       renderWorkspace();
-      showToast("Admin account created");
+      showToast("App Creator account created");
     } catch (err) {
       adminSignupError.textContent = err.message;
       adminSignupError.classList.remove("hidden");
@@ -1213,6 +1532,8 @@
     state.items = [];
     state.resources = [];
     state.review = null;
+    state.quiz = null;
+    state.quizAnswers = {};
     state.selectedRating = 0;
     state.selectedReviewTags.clear();
     state.students = [];
@@ -1364,6 +1685,72 @@
     }
   });
 
+  // Faculty Post-Class Doubt Answering + AI Quiz Studio Navigation
+  async function sendFacultyDoubtAnswer(itemId, btnEl) {
+    const input = document.getElementById(`fac-reply-input-${itemId}`);
+    const answerText = input ? input.value.trim() : "";
+    if (!answerText) {
+      showToast("Write an answer first");
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      await apiPost("/api/doubts/answer", {
+        roomCode: state.roomCode,
+        facultyToken: state.facultyToken,
+        itemId,
+        answerText
+      });
+      showToast("Answer sent to class & saved");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function sendAiDoubtAnswer(itemId, btnEl) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "Generating...";
+    }
+    try {
+      const res = await apiPost("/api/doubts/ai-answer", {
+        roomCode: state.roomCode,
+        facultyToken: state.facultyToken,
+        itemId: itemId || undefined
+      });
+      showToast(`AI privately answered ${res.answeredCount || 0} doubt(s)`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = itemId ? "✦ AI Answer" : "✦ Let AI Answer Missed";
+      }
+    }
+  }
+
+  btnAiAnswerAll.addEventListener("click", () => sendAiDoubtAnswer(null, btnAiAnswerAll));
+
+  function openQuizStudio(role) {
+    try {
+      sessionStorage.setItem("spot_quiz_session", JSON.stringify({
+        role,
+        roomCode: state.roomCode,
+        facultyToken: role === "faculty" ? state.facultyToken : "",
+        facultyName: role === "faculty" ? state.facultyName : "",
+        rollNo: role === "student" ? state.rollNo : "",
+        clientId: state.clientId
+      }));
+    } catch (_) {}
+    window.location.href = `/quiz?room=${encodeURIComponent(state.roomCode)}&role=${encodeURIComponent(role)}`;
+  }
+
+  btnOpenFacultyQuiz.addEventListener("click", () => openQuizStudio("faculty"));
+  btnPodiumQuizStudio.addEventListener("click", () => openQuizStudio("faculty"));
+  btnOpenStudentQuiz.addEventListener("click", () => openQuizStudio("student"));
+
   // Faculty Controls
   btnSoundToggle.addEventListener("click", () => {
     state.soundOn = !state.soundOn;
@@ -1386,7 +1773,7 @@
       await navigator.clipboard.writeText(state.primaryUrl);
       showToast("Join link copied");
     } catch (_) {
-      openQrModal();
+      showToast("Copy the link manually from the box above");
     }
   });
 
@@ -1434,7 +1821,7 @@
       state.adminData = res.dashboard;
       state.defaultRoomCode = res.classSession.roomCode;
       renderAdminDashboard();
-      showToast(`Class ${res.classSession.roomCode} created`);
+      showToast(`Session ${res.classSession.roomCode} created`);
     } catch (err) {
       showToast(err.message);
     }
@@ -1482,15 +1869,17 @@
     try {
       const res = await apiPost("/api/admin/assign-admin", {
         name: admNewName.value.trim(),
+        collegeName: admNewCollege.value.trim(),
         username: admNewUser.value.trim(),
         password: admNewPass.value
       });
       admNewName.value = "";
+      admNewCollege.value = "";
       admNewUser.value = "";
       admNewPass.value = "";
       state.adminData = res.dashboard;
       renderAdminDashboard();
-      showToast("New admin assigned");
+      showToast("College Session Admin assigned");
     } catch (err) {
       showToast(err.message);
     }
