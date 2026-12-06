@@ -1,5 +1,8 @@
 # Product Requirements Document (PRD): Spot Classroom
-
+**Team Name:** Spotters
+---
+**Team Members:** Y.Jitesh Reddy, K.Shiva Kumar , A.Nissi
+---
 **Version:** 1.1 (v1 Classroom Core Implemented + v2 Production Architecture Spec)  
 **Date:** December 2026  
 **Repository:** [Spot Classroom](https://github.com/Jiteshreddy123/spot)  

@@ -20,6 +20,10 @@
     quizFile: null,
     lastQuestionId: null,
     multiSelected: new Set(),
+    sessionOnlineCount: 0,
+    quizLiveCount: 0,
+    quizLiveRolls: [],
+    targetManuallySet: false,
     es: null,
     pollTimer: null,
     timerRaf: null
@@ -28,6 +32,7 @@
   // Elements
   const quizRoomBadge = document.getElementById("quiz-room-badge");
   const quizRoleBadge = document.getElementById("quiz-role-badge");
+  const quizAiPill = document.getElementById("quiz-ai-pill");
   const btnBackClass = document.getElementById("btn-back-class");
   const toastEl = document.getElementById("toast");
 
@@ -55,12 +60,20 @@
   const quizTopicText = document.getElementById("quiz-topic-text");
   const quizGenStatus = document.getElementById("quiz-gen-status");
   const btnGenerateQuiz = document.getElementById("btn-generate-quiz");
+  const facGenOnlinePill = document.getElementById("fac-gen-online-pill");
 
   const facStageMeta = document.getElementById("fac-stage-meta");
   const facStageTitle = document.getElementById("fac-stage-title");
   const facTimerPill = document.getElementById("fac-timer-pill");
   const facAnsweredPill = document.getElementById("fac-answered-pill");
   const facProgressFill = document.getElementById("fac-progress-fill");
+  const facLobbyPanel = document.getElementById("fac-lobby-panel");
+  const facLobbySessionCount = document.getElementById("fac-lobby-session-count");
+  const facLobbyQuizCount = document.getElementById("fac-lobby-quiz-count");
+  const facTargetStudents = document.getElementById("fac-target-students");
+  const btnSyncSessionCount = document.getElementById("btn-sync-session-count");
+  const facLobbyStatusNote = document.getElementById("fac-lobby-status-note");
+  const facLobbyRolls = document.getElementById("fac-lobby-rolls");
   const facStageBody = document.getElementById("fac-stage-body");
   const facStageControls = document.getElementById("fac-stage-controls");
   const btnFacNewQuiz = document.getElementById("btn-fac-new-quiz");
@@ -126,15 +139,23 @@
     const poll = async () => {
       try {
         const res = await fetch(`/api/snapshot?${queryString}`);
-        if (res.status === 403) {
+        if (res.status === 403 || res.status === 410 || res.status === 404) {
           stopQuizPollingFallback();
-          alert("You were removed from this class session by the faculty.");
+          const payload = await res.json().catch(() => ({}));
+          alert(payload.error || (res.status === 403
+            ? "You were removed from this class session by the faculty."
+            : "This class session has been closed by faculty."));
           window.location.href = "/";
           return;
         }
         if (res.ok) {
           const snap = await res.json();
+          state.sessionOnlineCount = snap.connectedCount || 0;
           state.quiz = snap.quiz || null;
+          if (state.quiz) {
+            state.quizLiveCount = state.quiz.quizLiveCount || 0;
+            state.quizLiveRolls = state.quiz.quizLiveRolls || [];
+          }
           renderArena();
         }
       } catch (_) {}
@@ -150,7 +171,8 @@
       room: state.roomCode,
       role: state.role === "faculty" ? "faculty" : "student",
       clientId: state.clientId,
-      rollNo: state.rollNo || ""
+      rollNo: state.rollNo || "",
+      inQuiz: "1"
     });
     if (state.role === "faculty" && state.facultyToken) {
       qs.set("facultyToken", state.facultyToken);
@@ -162,13 +184,47 @@
     es.addEventListener("snapshot", (e) => {
       stopQuizPollingFallback();
       const snap = JSON.parse(e.data);
+      state.sessionOnlineCount = snap.connectedCount || 0;
       state.quiz = snap.quiz || null;
+      if (state.quiz) {
+        state.quizLiveCount = state.quiz.quizLiveCount || 0;
+        state.quizLiveRolls = state.quiz.quizLiveRolls || [];
+      }
       renderArena();
+    });
+
+    es.addEventListener("presence", (e) => {
+      stopQuizPollingFallback();
+      const data = JSON.parse(e.data);
+      state.sessionOnlineCount = data.connectedCount || 0;
+      state.quizLiveCount = data.quizLiveCount || 0;
+      if (Array.isArray(data.quizLiveRolls)) state.quizLiveRolls = data.quizLiveRolls;
+      if (state.quiz) {
+        state.quiz.sessionOnlineCount = state.sessionOnlineCount;
+        state.quiz.quizLiveCount = state.quizLiveCount;
+        if (Array.isArray(data.quizLiveRolls)) state.quiz.quizLiveRolls = data.quizLiveRolls;
+      }
+      if (state.role === "faculty") {
+        updateLobbyUiOnly();
+      } else if (!state.quiz || !state.quiz.launched || state.quiz.phase === "lobby") {
+        renderStudentArena();
+      }
     });
 
     es.addEventListener("kicked", () => {
       stopQuizPollingFallback();
       alert("You were removed from this class session by the faculty.");
+      window.location.href = "/";
+    });
+
+    es.addEventListener("session_closed", (e) => {
+      stopQuizPollingFallback();
+      if (state.es) {
+        state.es.close();
+        state.es = null;
+      }
+      const data = JSON.parse(e.data || "{}");
+      alert(data.reason || "This class session has been closed by faculty.");
       window.location.href = "/";
     });
 
@@ -215,11 +271,63 @@
     `).join("");
   }
 
+  function getTargetStudentsCount() {
+    const raw = parseInt(facTargetStudents?.value || "1", 10);
+    return Math.max(1, Number.isFinite(raw) ? raw : 1);
+  }
+
+  function updateLobbyUiOnly() {
+    const online = state.sessionOnlineCount || 0;
+    const quizLive = state.quiz?.quizLiveCount ?? state.quizLiveCount ?? 0;
+    const rolls = state.quiz?.quizLiveRolls || state.quizLiveRolls || [];
+    if (facGenOnlinePill) {
+      facGenOnlinePill.textContent = `${online} in session`;
+    }
+    if (!state.quiz) return;
+    if (facLobbySessionCount) facLobbySessionCount.textContent = String(online);
+    if (facLobbyQuizCount) facLobbyQuizCount.textContent = String(quizLive);
+    if (btnSyncSessionCount) btnSyncSessionCount.textContent = `Match Session (${online})`;
+    if (facTargetStudents && !state.targetManuallySet && document.activeElement !== facTargetStudents) {
+      const autoVal = Math.max(1, online || state.quiz.minStudents || 1);
+      facTargetStudents.value = String(autoVal);
+    }
+    const target = getTargetStudentsCount();
+    if (facLobbyRolls) {
+      facLobbyRolls.innerHTML = rolls.length > 0
+        ? rolls.map((r) => `<span class="lobby-roll-badge">● ${esc(r)}</span>`).join("")
+        : `<span class="muted">No students in quiz lobby yet.</span>`;
+    }
+    if (facLobbyStatusNote) {
+      if (!state.quiz.launched) {
+        facLobbyStatusNote.textContent = `Session has ${online} live student${online === 1 ? "" : "s"}. Open the waiting room so everyone can enter before Question 1 starts.`;
+      } else if (state.quiz.phase === "lobby") {
+        facLobbyStatusNote.textContent = quizLive >= target
+          ? `All ${quizLive}/${target} students are in the live quiz lobby — ready to start together!`
+          : `Waiting for students to join: ${quizLive} of ${target} in live quiz lobby.`;
+      }
+    }
+    if (state.quiz.phase === "lobby") {
+      const startBtn = facStageControls.querySelector('[data-qctrl="start"]');
+      if (startBtn) {
+        const ready = quizLive >= target;
+        startBtn.disabled = !ready;
+        startBtn.textContent = ready
+          ? `🚀 Start Question 1 Together (${quizLive} Ready)`
+          : `⏳ Waiting for Students (${quizLive}/${target})`;
+      }
+      const lobbyTitleEl = facStageBody.querySelector(".rt-question-banner h2");
+      if (lobbyTitleEl) {
+        lobbyTitleEl.textContent = `Waiting Room Open: ${quizLive} / ${target} Students Joined`;
+      }
+    }
+  }
+
   function renderFacultyArena() {
     const qz = state.quiz;
     if (!qz) {
       facGenCard.classList.remove("hidden");
       facHostStage.classList.add("hidden");
+      updateLobbyUiOnly();
       return;
     }
 
@@ -230,19 +338,37 @@
     const total = qz.questionCount || qz.questions.length;
     const q = qz.questions[idx];
     const counts = qz.currentOptionCounts || [];
+    const showLobbyPanel = !qz.launched || qz.phase === "lobby";
+    if (facLobbyPanel) facLobbyPanel.classList.toggle("hidden", !showLobbyPanel);
+
+    updateLobbyUiOnly();
+    const quizLive = qz.quizLiveCount ?? state.quizLiveCount ?? 0;
+    const target = getTargetStudentsCount();
 
     facStageTitle.textContent = qz.title;
-    facAnsweredPill.textContent = `${qz.currentAnsweredCount || 0} answered`;
+    facAnsweredPill.textContent = showLobbyPanel
+      ? `${quizLive} in quiz`
+      : `${qz.currentAnsweredCount || 0} answered`;
 
     if (!qz.launched) {
       facStageMeta.textContent = `Draft Ready · ${total} Questions · ${qz.timePerQuestion}s/Q · ${qz.difficulty.toUpperCase()}`;
+    } else if (qz.phase === "lobby") {
+      facStageMeta.textContent = `Live Waiting Room · ${total} Questions · ${qz.timePerQuestion}s/Q`;
     } else if (qz.phase === "finished") {
       facStageMeta.textContent = `Quiz Finished · Final Podium`;
     } else {
       facStageMeta.textContent = `Question ${idx + 1} of ${total} · ${qz.phase === "reveal" ? "Answer Revealed" : "Live Countdown"}`;
     }
 
-    if (qz.phase === "finished") {
+    if (qz.phase === "lobby") {
+      facStageBody.innerHTML = `
+        <div class="rt-question-banner ai-card-pulse">
+          <div class="role-kicker">Waiting Room Live · Synchronized Start</div>
+          <h2>Waiting Room Open: ${quizLive} / ${target} Students Joined</h2>
+          <p class="muted" style="margin-top: 8px;">Students now see "Join Live Quiz Lobby" on their screen. Once the target students join, start Question 1 together for everyone.</p>
+        </div>
+      `;
+    } else if (qz.phase === "finished") {
       facStageBody.innerHTML = `
         <div class="rt-question-banner">
           <h2>🎉 Quiz Complete! Final Standings</h2>
@@ -275,7 +401,10 @@
 
     const ctrlBtns = [];
     if (!qz.launched) {
-      ctrlBtns.push(`<button type="button" class="btn btn-lav" data-qctrl="start">🚀 Start Live Question 1</button>`);
+      ctrlBtns.push(`<button type="button" class="btn btn-lav" data-qctrl="open_lobby">📢 Open Quiz Waiting Room</button>`);
+    } else if (qz.phase === "lobby") {
+      const ready = quizLive >= target;
+      ctrlBtns.push(`<button type="button" class="btn btn-lav" data-qctrl="start" ${ready ? "" : "disabled"}>${ready ? `🚀 Start Question 1 Together (${quizLive} Ready)` : `⏳ Waiting for Students (${quizLive}/${target})`}</button>`);
     } else if (qz.phase === "question") {
       ctrlBtns.push(`<button type="button" class="btn btn-mint" data-qctrl="reveal">Show Answer &amp; Podium</button>`);
       ctrlBtns.push(`<button type="button" class="btn btn-soft" data-qctrl="finish">End Quiz</button>`);
@@ -296,23 +425,27 @@
         btn.disabled = true;
         try {
           if (act === "restart") {
-            const res = await apiPost("/api/quiz/launch", { roomCode: state.roomCode, reset: true, launched: true });
+            const res = await apiPost("/api/quiz/launch", { roomCode: state.roomCode, reset: true, launched: true, openLobby: true, minStudents: getTargetStudentsCount() });
             state.quiz = res.quiz;
           } else {
-            const res = await apiPost("/api/quiz/control", { roomCode: state.roomCode, action: act });
+            const payload = { roomCode: state.roomCode, action: act };
+            if (act === "open_lobby" || act === "start") {
+              payload.minStudents = getTargetStudentsCount();
+            }
+            const res = await apiPost("/api/quiz/control", payload);
             state.quiz = res.quiz;
           }
           renderArena();
         } catch (err) {
           showToast(err.message);
         } finally {
-          btn.disabled = false;
+          updateLobbyUiOnly();
         }
       });
     });
 
     const lb = qz.leaderboard || [];
-    if (lb.length > 0 && (qz.phase === "reveal" || qz.phase === "finished" || qz.launched)) {
+    if (lb.length > 0 && (qz.phase === "reveal" || qz.phase === "finished" || (qz.launched && qz.phase !== "lobby"))) {
       facLeaderboardBox.classList.remove("hidden");
       facLeaderboardList.innerHTML = renderLeaderboardRows(lb);
     } else {
@@ -326,13 +459,17 @@
     const qz = state.quiz;
     stuPointsPill.textContent = `${qz?.myPoints || 0} pts`;
 
-    if (!qz || !qz.launched) {
+    if (!qz || !qz.launched || qz.phase === "lobby") {
+      const lobbyCount = qz?.quizLiveCount || state.quizLiveCount || 1;
       stuStageMeta.textContent = `Room ${state.roomCode} · Roll ${state.rollNo}`;
-      stuStageTitle.textContent = "Waiting for Faculty to Launch Quiz...";
+      stuStageTitle.textContent = qz && qz.phase === "lobby"
+        ? (qz.title || "Quiz Waiting Room")
+        : "Waiting for Faculty to Open Quiz...";
       stuStageBody.innerHTML = `
         <div class="rt-question-banner ai-card-pulse">
-          <h2>✦ Get Ready!</h2>
-          <p class="muted" style="margin-top: 8px;">As soon as faculty starts the quiz, questions will appear here live with a countdown timer.</p>
+          <div class="role-kicker">${qz && qz.phase === "lobby" ? `Live Lobby · ${lobbyCount} Student${lobbyCount === 1 ? "" : "s"} Ready` : "Stand By"}</div>
+          <h2>✦ ${qz && qz.phase === "lobby" ? "You're In! Get Ready" : "Get Ready!"}</h2>
+          <p class="muted" style="margin-top: 8px;">As soon as everyone joins and faculty clicks Start, Question 1 will begin for all students at the exact same time.</p>
         </div>
       `;
       ensureTimerLoop();
@@ -491,10 +628,13 @@
     quizRoleBadge.textContent = state.role === "faculty" ? "Faculty Host" : `Student · ${state.rollNo}`;
 
     if (state.role === "faculty") {
+      if (quizAiPill) quizAiPill.classList.remove("hidden");
       facArena.classList.remove("hidden");
       stuArena.classList.add("hidden");
       renderFacultyArena();
     } else {
+      document.title = "Spot — Real Timed Quiz";
+      if (quizAiPill) quizAiPill.classList.add("hidden");
       stuArena.classList.remove("hidden");
       facArena.classList.add("hidden");
       renderStudentArena();
@@ -571,10 +711,28 @@
     }
   });
 
+  if (facTargetStudents) {
+    facTargetStudents.addEventListener("input", () => {
+      state.targetManuallySet = true;
+      updateLobbyUiOnly();
+    });
+  }
+
+  if (btnSyncSessionCount) {
+    btnSyncSessionCount.addEventListener("click", () => {
+      state.targetManuallySet = false;
+      if (facTargetStudents) {
+        facTargetStudents.value = String(Math.max(1, state.sessionOnlineCount || 1));
+      }
+      updateLobbyUiOnly();
+    });
+  }
+
   btnFacNewQuiz.addEventListener("click", async () => {
     try {
       await apiPost("/api/quiz/close", { roomCode: state.roomCode });
       state.quiz = null;
+      state.targetManuallySet = false;
       renderArena();
     } catch (err) {
       showToast(err.message);

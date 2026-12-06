@@ -37,7 +37,6 @@
           <span id="room-chip-text">Room ----</span>
         </button>
         <span class="identity-pill hidden" id="identity-pill"></span>
-        <button type="button" class="btn btn-soft btn-sm" id="btn-exit-role">Exit</button>
       </div>
     </header>
 
@@ -289,46 +288,12 @@
 
     <!-- STUDENT-ONLY WORKSPACE -->
     <main id="student-view" class="hidden">
-      <!-- End-of-Class Review Card (appears automatically when faculty opens review) -->
-      <section class="surface-card review-card hidden" id="student-review-card">
-        <div class="col-head">
-          <div>
-            <h2>Rate Today's Class</h2>
-            <p class="muted">Your rating is anonymous to faculty.</p>
-          </div>
-          <span class="thanks-tag hidden" id="stu-review-done-badge">Submitted</span>
-        </div>
-
-        <form id="student-review-form" class="review-form">
-          <div class="star-row" id="star-row" role="group" aria-label="Class rating">
-            <button type="button" class="star-btn" data-star="1">★ 1</button>
-            <button type="button" class="star-btn" data-star="2">★ 2</button>
-            <button type="button" class="star-btn" data-star="3">★ 3</button>
-            <button type="button" class="star-btn" data-star="4">★ 4</button>
-            <button type="button" class="star-btn" data-star="5">★ 5</button>
-          </div>
-
-          <div class="review-tags" id="review-tags">
-            <button type="button" class="rtag-btn" data-rtag="Clear Explanation">Clear Explanation</button>
-            <button type="button" class="rtag-btn" data-rtag="Good Pace">Good Pace</button>
-            <button type="button" class="rtag-btn" data-rtag="Too Fast">Too Fast</button>
-            <button type="button" class="rtag-btn" data-rtag="More Examples">More Examples</button>
-          </div>
-
-          <div class="review-submit-row">
-            <input type="text" id="review-comment" maxlength="160" placeholder="Optional feedback (e.g. Great visual examples)" />
-            <button type="submit" class="btn btn-mint" id="btn-submit-review">Submit Rating</button>
-          </div>
-          <p class="error-text hidden" id="review-error"></p>
-        </form>
-      </section>
-
-      <!-- Private AI Answers for Unresolved Doubts (shown only to the asking student after class ends) -->
+      <!-- Private Post-Class Answers for Unresolved Doubts (shown only to the asking student after class ends) -->
       <section class="surface-card ai-answers-card hidden" id="student-ai-answers-card">
         <div class="review-head">
           <div>
-            <span class="role-kicker">Private Post-Class Help · Only You Can See This</span>
-            <h2>AI Answers for Your Missed Doubts</h2>
+            <span class="role-kicker">Private Post-Class Answers · Only You Can See This</span>
+            <h2>Answers for Your Unresolved Doubts</h2>
           </div>
           <span class="count-pill count-lav" id="stu-ai-answers-count">0</span>
         </div>
@@ -463,20 +428,20 @@
           <button type="button" class="btn btn-lav btn-sm" id="btn-podium-quiz-studio">AI Quiz Studio →</button>
           <button type="button" class="btn btn-soft btn-sm active" id="btn-sound-toggle">Chime On</button>
           <button type="button" class="btn btn-soft btn-sm" id="btn-clear-resolved">Clear Fixed</button>
-          <button type="button" class="btn btn-mint btn-sm" id="btn-review-toggle">End Session</button>
+          <button type="button" class="btn btn-peach-soft btn-sm" id="btn-clean-room" title="Clean all alerts, doubts, files, quiz, and reviews in this room">Clean Room</button>
+          <button type="button" class="btn btn-mint btn-sm" id="btn-review-toggle">End Class</button>
           <button type="button" class="btn btn-soft btn-sm" id="btn-new-room">New Room</button>
         </div>
       </section>
 
-      <!-- Live End-of-Class Session Summary (shown when session ended or has responses) -->
+      <!-- Live End-of-Class Session Summary (shown when class ended or has responses) -->
       <section class="surface-card fac-review-panel hidden" id="fac-review-panel">
         <div class="col-head">
           <div class="col-title">
             <span class="col-dot butter-dot"></span>
-            <h2>Class Session Review &amp; Missed Doubts</h2>
+            <h2>Class Review &amp; Unresolved Doubts</h2>
           </div>
           <div class="fac-review-stats">
-            <button type="button" class="btn btn-lav btn-sm hidden" id="btn-ai-answer-all">✦ Let AI Answer Missed</button>
             <span class="count-pill count-butter" id="fac-review-avg">0.0 ★</span>
             <span class="count-pill count-mint" id="fac-review-count">0 ratings</span>
           </div>
@@ -736,6 +701,45 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- 6-Second Student Quick Rating Popup (triggered automatically when faculty ends class) -->
+  <div class="modal-backdrop hidden" id="student-review-modal">
+    <div class="modal surface-card review-modal-box">
+      <div class="modal-head">
+        <div>
+          <h3>Rate Today's Class</h3>
+          <p class="muted">Quick anonymous rating — closes automatically.</p>
+        </div>
+        <div class="quiz-workspace-actions">
+          <span class="count-pill count-butter" id="review-popup-timer">6s</span>
+          <button type="button" class="btn btn-soft btn-sm" id="review-modal-close">×</button>
+        </div>
+      </div>
+
+      <form id="student-review-form" class="review-form">
+        <div class="star-row" id="star-row" role="group" aria-label="Class rating">
+          <button type="button" class="star-btn" data-star="1">★ 1</button>
+          <button type="button" class="star-btn" data-star="2">★ 2</button>
+          <button type="button" class="star-btn" data-star="3">★ 3</button>
+          <button type="button" class="star-btn" data-star="4">★ 4</button>
+          <button type="button" class="star-btn" data-star="5">★ 5</button>
+        </div>
+
+        <div class="review-tags" id="review-tags">
+          <button type="button" class="rtag-btn" data-rtag="Clear Explanation">Clear Explanation</button>
+          <button type="button" class="rtag-btn" data-rtag="Good Pace">Good Pace</button>
+          <button type="button" class="rtag-btn" data-rtag="Too Fast">Too Fast</button>
+          <button type="button" class="rtag-btn" data-rtag="More Examples">More Examples</button>
+        </div>
+
+        <div class="review-submit-row">
+          <input type="text" id="review-comment" maxlength="160" placeholder="Optional feedback (e.g. Clear examples)" />
+          <button type="submit" class="btn btn-mint" id="btn-submit-review">Submit Rating</button>
+        </div>
+        <p class="error-text hidden" id="review-error"></p>
+      </form>
+    </div>
   </div>
 
   <!-- Toast Notification -->

@@ -59,7 +59,11 @@ test("Client JS scripts compile cleanly and HTML structural invariants hold", as
   const facControls = html.match(/<div class="faculty-controls">[\s\S]*?<\/div>/);
   assert.ok(facControls && !facControls[0].includes("btn-copy-link"), "btn-copy-link must not sit beside Chime On");
   assert.ok(!html.includes("fac-alert-count"), "Alerts stat beside Students must be removed");
-  assert.ok(html.includes("End Session"), "End & Review should be renamed to End Session");
+  assert.ok(html.includes("End Class"), "Faculty action should be simplified to single End Class button");
+  assert.ok(!html.includes("Close Session") && !html.includes("End Session"), "Confusing End Session / Close Session labels must be removed");
+  assert.ok(!html.includes("btn-exit-role") && !html.includes("btn-ai-answer-all"), "Exit and manual AI trigger buttons must be removed");
+  assert.ok(html.includes('id="student-review-modal"'), "Student rating must be a timed popup modal, not a static card");
+  assert.ok(!html.includes('id="student-review-card"'), "Static student review card must be removed");
 
   const qrModal = html.match(/<div class="modal-backdrop hidden" id="qr-modal">[\s\S]*?<\/body>/);
   assert.ok(qrModal && qrModal[0].includes('class="qr-link-label">Link</span>') && qrModal[0].includes('id="btn-copy-link"'));
@@ -441,16 +445,7 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
       return origFetch(url, opts);
     };
 
-    // Faculty ends class session: doubts stay open for manual reply or AI trigger
-    const endRes = await (await origFetch(`${base}/api/session/control`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
-      body: JSON.stringify({ roomCode, action: "start_review" })
-    })).json();
-    assert.ok(endRes.ok && endRes.reviewOpen);
-    assert.equal(answeredIds.length, 0, "Should wait for faculty choice before calling Gemini");
-
-    // Faculty manually replies to Doubt B
+    // Faculty manually replies to Doubt B before ending class
     const manualReply = await (await origFetch(`${base}/api/doubts/answer`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
@@ -459,19 +454,29 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     assert.ok(manualReply.ok && manualReply.item.status === "resolved");
     assert.ok(manualReply.item.facultyAnswer.text.includes("unique non-null"));
 
-    // Faculty presses AI Answer button for remaining unanswered Doubt A
-    const aiTrigger = await (await origFetch(`${base}/api/doubts/ai-answer`, {
+    // Faculty ends class: Gemini AUTOMATICALLY answers remaining unanswered Doubt A by default (no AI button needed)
+    const endRes = await (await origFetch(`${base}/api/session/control`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
-      body: JSON.stringify({ roomCode, itemId: dA.item.id })
+      body: JSON.stringify({ roomCode, action: "end_class" })
     })).json();
-    assert.ok(aiTrigger.ok && aiTrigger.answeredCount === 1);
-    assert.ok(answeredIds.includes(dA.item.id));
-    assert.ok(!answeredIds.includes(dB.item.id));
+    assert.ok(endRes.ok && endRes.reviewOpen && endRes.classEnded);
+    assert.ok(endRes.answeredCount >= 1);
+    assert.ok(answeredIds.includes(dA.item.id), "Gemini must auto-answer unanswered doubt A on End Class");
+    assert.ok(!answeredIds.includes(dB.item.id), "Manually answered doubt B must not be overwritten");
 
+    // Student keeps dashboard after End Class, can read private answer ONLY after End Class, and cannot post new live doubts
     const snapA = await readSseSnapshot(`room=${roomCode}&role=student&clientId=sA&rollNo=23CSD051`);
+    assert.equal(snapA.classEnded, true);
     const itemAForOwner = snapA.items.find((i) => i.id === dA.item.id);
     assert.ok(itemAForOwner.aiAnswer && itemAForOwner.aiAnswer.text.includes("B+ trees"));
+
+    const postAfterEnd = await origFetch(`${base}/api/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomCode, clientId: "sA", rollNo: "23CSD051", type: "doubt", text: "Late doubt" })
+    });
+    assert.equal(postAfterEnd.status, 409, "New live doubts should pause once class ends");
 
     // Verify Student B sees facultyAnswer on Doubt B, and cannot see Student A's private AI answer
     const snapB = await readSseSnapshot(`room=${roomCode}&role=student&clientId=sB&rollNo=23CSD052`);
@@ -480,6 +485,48 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     const itemAForOther = snapB.items.find((i) => i.id === dA.item.id);
     assert.ok(itemAForOther, "Doubt text remains in class feed");
     assert.equal(itemAForOther.aiAnswer, undefined, "AI answer must stay strictly private to the asking student");
+
+    // Verify student review submits once and is locked against edits
+    const firstRev = await origFetch(`${base}/api/reviews`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomCode, rollNo: "23CSD051", rating: 5, tags: ["Good Pace"], comment: "Clear class" })
+    });
+    assert.equal(firstRev.status, 201);
+
+    const secondRev = await origFetch(`${base}/api/reviews`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomCode, rollNo: "23CSD051", rating: 1, tags: ["Too Fast"], comment: "Changed mind" })
+    });
+    assert.equal(secondRev.status, 409, "Student feedback must lock after first submission");
+
+    // Verify quiz live lobby attendance count & synchronized start threshold
+    const lobbyOpen = await (await origFetch(`${base}/api/quiz/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+      body: JSON.stringify({ roomCode, action: "open_lobby", minStudents: 2 })
+    })).json();
+    assert.ok(lobbyOpen.ok && lobbyOpen.quiz.phase === "lobby");
+
+    // Only 1 student enters live quiz lobby -> starting for minStudents: 2 must block with 409
+    await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&clientId=sA&rollNo=23CSD051&inQuiz=1`);
+    const prematureStart = await origFetch(`${base}/api/quiz/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+      body: JSON.stringify({ roomCode, action: "start", minStudents: 2 })
+    });
+    assert.equal(prematureStart.status, 409);
+
+    // Second student enters live quiz lobby -> counts match & start succeeds together
+    const s2Snap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&clientId=sB&rollNo=23CSD052&inQuiz=1`)).json();
+    assert.equal(s2Snap.quiz.quizLiveCount, 2);
+    const syncedStart = await (await origFetch(`${base}/api/quiz/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+      body: JSON.stringify({ roomCode, action: "start", minStudents: 2 })
+    })).json();
+    assert.ok(syncedStart.ok && syncedStart.quiz.phase === "question");
 
     // Verify HTTP polling fallback /api/snapshot and ADMIN_SETUP_KEY guard + DATA_DIR persistence
     const pollSnap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&clientId=sA&rollNo=23CSD051`)).json();
@@ -506,6 +553,22 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     const savedState = JSON.parse(fs.readFileSync(dbPath, "utf8"));
     assert.ok(savedState.roomsState && savedState.roomsState[roomCode], "Active room state should persist in db.json");
     assert.ok(Array.isArray(savedState.adminSessions) && savedState.adminSessions.length > 0, "Admin sessions should persist in db.json");
+
+    // Verify Faculty Clean Room wipes all room items, quiz, reviews, and resources in one action
+    const cleanRes = await (await origFetch(`${base}/api/session/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+      body: JSON.stringify({ roomCode, action: "clean_room" })
+    })).json();
+    assert.ok(cleanRes.ok && cleanRes.cleaned === true);
+
+    const cleanedSnap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&facultyToken=${encodeURIComponent(facultyToken)}`)).json();
+    assert.equal(cleanedSnap.items.length, 0);
+    assert.equal(cleanedSnap.resources.length, 0);
+    assert.equal(cleanedSnap.quiz, null);
+    assert.equal(cleanedSnap.classEnded, false);
+    assert.equal(cleanedSnap.review.open, false);
+    assert.equal(cleanedSnap.review.totalReviews, 0);
   } finally {
     global.fetch = origFetch;
     if (prevKey === undefined) delete process.env.GEMINI_API_KEY;

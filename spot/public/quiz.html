@@ -23,7 +23,7 @@
         <div class="brand-copy">
           <div class="brand-row">
             <span class="brand-name">Spot Real Timed Quiz</span>
-            <span class="ai-pill-animated"><span class="ai-sparkle-orb">✦</span> AI Studio</span>
+            <span class="ai-pill-animated" id="quiz-ai-pill"><span class="ai-sparkle-orb">✦</span> AI Studio</span>
           </div>
         </div>
       </div>
@@ -61,7 +61,10 @@
             <span class="col-dot lav-dot"></span>
             <h2>AI Quiz Generator (from PDF / Notes)</h2>
           </div>
-          <span class="count-pill count-lav">Real Timed Studio</span>
+          <div class="quiz-workspace-actions">
+            <span class="count-pill count-mint" id="fac-gen-online-pill">0 in session</span>
+            <span class="count-pill count-lav">Real Timed Studio</span>
+          </div>
         </div>
 
         <form id="quiz-gen-form" class="quiz-gen-form">
@@ -138,6 +141,30 @@
         <div class="rt-progress-track">
           <div class="rt-progress-fill" id="fac-progress-fill"></div>
         </div>
+
+        <section class="quiz-lobby-panel hidden" id="fac-lobby-panel">
+          <div class="lobby-metrics">
+            <div class="lobby-metric-pill mint">
+              <span>In Session Live</span>
+              <strong id="fac-lobby-session-count">0</strong>
+            </div>
+            <div class="lobby-metric-pill lav">
+              <span>Joined Quiz Lobby</span>
+              <strong id="fac-lobby-quiz-count">0</strong>
+            </div>
+            <label class="lobby-target-wrap">
+              <span>Required Students to Start</span>
+              <div class="lobby-target-row">
+                <input type="number" id="fac-target-students" min="1" max="500" value="1" />
+                <button type="button" class="btn btn-soft btn-sm" id="btn-sync-session-count">Match Session (0)</button>
+              </div>
+            </label>
+          </div>
+          <div class="lobby-rolls-wrap" id="fac-lobby-rolls-wrap">
+            <span class="muted" id="fac-lobby-status-note">Open the waiting room so students can join before Question 1 starts.</span>
+            <div class="lobby-roll-tags" id="fac-lobby-rolls"></div>
+          </div>
+        </section>
 
         <div id="fac-stage-body"></div>
 

@@ -3101,6 +3101,116 @@ html, body {
 .rt-podium-row.top-2 { background: var(--sky-bg); border-color: var(--sky-border); }
 .rt-podium-row.top-3 { background: var(--peach-bg); border-color: var(--peach-border); }
 
+.review-modal-box {
+  max-width: 500px;
+  width: min(500px, calc(100vw - 24px));
+  animation: gateReveal 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.btn-peach-soft {
+  background: var(--peach-bg);
+  color: var(--peach-ink);
+  border: 1.5px solid var(--peach-border);
+}
+
+.btn-peach-soft:hover:not(:disabled) {
+  background: #fde5dd;
+  border-color: #ebb7a4;
+}
+
+.star-btn:disabled,
+.rtag-btn:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+  transform: none !important;
+}
+
+.quiz-lobby-panel {
+  background: linear-gradient(135deg, #f8f5ff 0%, #eff8f3 100%);
+  border: 1.5px solid #d9cef4;
+  border-radius: 18px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+}
+
+.lobby-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.lobby-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: #ffffff;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.lobby-metric-pill.mint { border-color: var(--mint-border); color: var(--mint-ink); background: var(--mint-bg); }
+.lobby-metric-pill.lav { border-color: var(--lav-border); color: var(--lav-ink); background: var(--lav-bg); }
+.lobby-metric-pill strong { font-size: 1.18rem; font-weight: 900; }
+
+.lobby-target-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.lobby-target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lobby-target-row input {
+  width: 78px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line-strong);
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 0.94rem;
+}
+
+.lobby-rolls-wrap {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(83, 62, 133, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lobby-roll-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lobby-roll-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--lav-border);
+  color: var(--lav-ink);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
 @media (max-width: 720px) {
   .why-orbit-stage {
     width: auto;
