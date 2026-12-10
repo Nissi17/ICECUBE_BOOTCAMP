@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
   <title>Spot — AI Quiz Arena</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -35,18 +36,22 @@
       </div>
     </header>
 
-    <!-- Quick Auth Fallback (if opened directly via link without sessionStorage) -->
+    <!-- Quick Auth Fallback (if opened directly via link without active session cookie) -->
     <section class="surface-card hidden" id="quiz-auth-card" style="max-width: 460px; margin: 28px auto;">
       <h2 id="quiz-auth-title">Join Real Timed Quiz</h2>
-      <p class="muted" id="quiz-auth-sub" style="margin: 6px 0 14px;">Enter your credentials to continue.</p>
+      <p class="muted" id="quiz-auth-sub" style="margin: 6px 0 14px;">Sign in with your registered account to continue.</p>
       <form id="quiz-auth-form" class="auth-form">
         <label class="field-label">
           <span>Room Code</span>
           <input type="text" id="quiz-auth-room" maxlength="6" required />
         </label>
         <label class="field-label">
-          <span id="quiz-auth-cred-label">Roll No</span>
-          <input type="text" id="quiz-auth-cred" maxlength="20" required />
+          <span id="quiz-auth-user-label">Username or Email</span>
+          <input type="text" id="quiz-auth-user" minlength="3" maxlength="64" autocomplete="username" required />
+        </label>
+        <label class="field-label">
+          <span>Password</span>
+          <input type="password" id="quiz-auth-pass" minlength="8" maxlength="128" autocomplete="current-password" required />
         </label>
         <p class="error-text hidden" id="quiz-auth-error"></p>
         <button type="submit" class="btn btn-lav btn-block">Enter Arena</button>

@@ -1,5 +1,5 @@
 # Product Requirements Document (PRD): Spot Classroom
-**Team Name:** Spotters
+**Team Name:** Spotters 
 ---
 **Team Members:** Y.Jitesh Reddy, K.Shiva Kumar , A.Nissi
 ---

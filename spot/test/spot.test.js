@@ -14,12 +14,16 @@ const { server } = require(path.join(spotDir, "server.js"));
 
 let base = "";
 let adminToken = "";
+let creatorToken = "";
 let facultyToken = "";
+let studentToken1 = "";
+let studentToken2 = "";
 const roomCode = "TS99";
 
-async function readSseSnapshot(qs) {
+async function readSseSnapshot(qs, headers = {}) {
   const controller = new AbortController();
-  const resp = await fetch(`${base}/api/stream?${qs}`, { signal: controller.signal });
+  const resp = await fetch(`${base}/api/stream?${qs}`, { signal: controller.signal, headers });
+  assert.equal(resp.status, 200, `Expected 200 SSE stream, got ${resp.status}`);
   const reader = resp.body.getReader();
   let buf = "";
   try {
@@ -80,6 +84,17 @@ test("Client JS scripts compile cleanly and HTML structural invariants hold", as
   assert.ok(!html.includes("adm-count-classes") && !html.includes("adm-count-admins"));
   assert.ok(!html.includes("Gemini 3.1") && !quizHtml.includes("Gemini 3.1"));
   assert.ok(!html.toLowerCase().includes("kahoot") && !quizHtml.toLowerCase().includes("kahoot"));
+  assert.ok(!html.includes('id="student-room-input"') && !html.includes('id="student-signup-room"') && !html.includes('id="faculty-room-input"'), "Room code input must be removed from student/faculty auth forms");
+  assert.ok(!html.includes('id="fac-student-form"') && !html.includes('id="fac-add-student-panel"'), "Faculty student credential creation form must be removed");
+  assert.ok(!html.includes("Add Student to Session") && !html.includes('id="adm-student-form"') && !html.includes('id="adm-panel-students"'), "Add Student to Session form must be removed from Admin dashboard");
+  assert.ok(html.includes('id="adm-info-dashboard"') && html.includes('id="btn-adm-view-student-info"') && html.includes('id="btn-adm-view-faculty-info"') && html.includes('id="btn-adm-view-admin-info"'));
+  assert.ok(html.includes('id="adm-dept-form"') && html.includes('id="adm-dept-name-input"') && html.includes('id="adm-section-form"') && html.includes('id="adm-sec-name-input"') && html.includes('id="adm-sec-year-input"') && html.includes('id="adm-sec-semester-input"') && html.includes('id="adm-sec-semester-form"') && html.includes('id="adm-sec-active-semester"') && html.includes('id="adm-sec-student-form"') && html.includes('id="adm-sec-stu-year"') && html.includes('id="adm-sec-stu-semester"'));
+  assert.ok(html.includes('id="adm-fac-dept-select"') && html.includes('id="adm-fac-year"') && html.includes('id="adm-fac-semester"') && html.includes('id="adm-fac-dept-form"') && html.includes('id="adm-info-faculty-form"') && html.includes('id="adm-info-fac-year"') && html.includes('id="adm-info-fac-semester"'));
+  assert.ok(html.includes('id="adm-stu-top-search-card"') && html.indexOf('id="adm-stu-search-form"') < html.indexOf('id="adm-section-students-card"'), "Student search bar must sit at top above Departments, Sections, and All Students Info");
+  assert.ok(html.includes('id="adm-stu-search-form"') && html.includes('id="adm-stu-search-dept"') && html.includes('id="adm-stu-search-year"') && html.includes('id="adm-stu-search-semester"') && html.includes('id="adm-stu-search-sec"') && html.includes('id="adm-stu-search"'));
+  assert.ok(html.includes('id="adm-fac-search-form"') && html.includes('id="adm-fac-search-dept"') && html.includes('id="adm-fac-search-year"') && html.includes('id="adm-fac-search-semester"') && html.includes('id="adm-fac-search"'));
+  assert.ok(html.includes('id="btn-adm-view-extractor"') && html.includes('id="adm-info-extractor-section"') && html.includes('id="adm-extractor-form"') && html.includes('id="adm-ext-file"') && html.includes('id="adm-ext-year"') && html.includes('id="adm-ext-semester"') && html.includes('id="btn-adm-ext-commit"'));
+  assert.ok(html.includes('id="student-forgot-form"') && html.includes('id="fac-create-room-form"') && html.includes('id="fac-join-room-form"') && html.includes('id="adm-reset-requests-card"'));
 });
 
 test("Static assets negotiate gzip compression and ETag 304 caching", async () => {
@@ -92,71 +107,110 @@ test("Static assets negotiate gzip compression and ETag 304 caching", async () =
   assert.equal(cached.status, 304);
 });
 
-test("App Creator vs College Session Admin separation and session setup", async () => {
+test("Unified Admin management, faculty & student credential setup (including faculty creating students)", async () => {
   const blankPass = await fetch(`${base}/api/admin/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "Admin", username: "a@example.edu", password: "    " })
+    body: JSON.stringify({ name: "Admin", username: "a@example.edu", password: "        " })
   });
   assert.equal(blankPass.status, 400);
 
-  const creator = await (await fetch(`${base}/api/admin/signup`, {
+  const nonString = await fetch(`${base}/api/admin/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "App Creator", username: "creator@example.edu", password: "samplePass123" })
+    body: JSON.stringify({ name: ["Admin"], username: "a@example.edu", password: "samplePass123" })
+  });
+  assert.equal(nonString.status, 400);
+
+  const weakPass = await fetch(`${base}/api/admin/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Admin", username: "a@example.edu", password: "onlyletters" })
+  });
+  assert.equal(weakPass.status, 400);
+
+  const primaryAdmin = await (await fetch(`${base}/api/admin/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Primary Admin", username: "admin@example.edu", password: "samplePass123" })
   })).json();
-  assert.ok(creator.ok && creator.token && creator.admin.role === "creator");
-  const creatorToken = creator.token;
+  assert.ok(primaryAdmin.ok && primaryAdmin.token && primaryAdmin.admin.role === "admin");
+  creatorToken = primaryAdmin.token;
 
   const second = await fetch(`${base}/api/admin/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "Attacker", username: "evil@example.edu", password: "pass123" })
+    body: JSON.stringify({ name: "Attacker", username: "evil@example.edu", password: "evilPass123" })
   });
   assert.equal(second.status, 403);
 
-  // App Creator cannot directly create faculty or sessions (belongs to College Session Admin)
-  const creatorBlocked = await fetch(`${base}/api/admin/classes`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": creatorToken },
-    body: JSON.stringify({ name: "CS-101", roomCode })
-  });
-  assert.equal(creatorBlocked.status, 403);
-
-  // App Creator assigns a College Session Admin
+  // Admin can add another Admin directly
   const assigned = await (await fetch(`${base}/api/admin/assign-admin`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Admin-Token": creatorToken },
     body: JSON.stringify({
       name: "Campus Coordinator",
       collegeName: "Sample Engineering College",
-      username: "sessionadmin@college.edu",
+      username: "coordinator@college.edu",
       password: "collegePass123"
     })
   })).json();
-  assert.ok(assigned.ok && assigned.sessionAdmin.role === "session_admin");
+  assert.ok(assigned.ok && assigned.admin.role === "admin");
+
+  // Wrong password & empty login inputs rejected
+  const badLogin = await fetch(`${base}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "coordinator@college.edu", password: "wrongPass123" })
+  });
+  assert.equal(badLogin.status, 401);
+
+  const emptyLogin = await fetch(`${base}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "", password: "" })
+  });
+  assert.equal(emptyLogin.status, 400);
 
   const saLogin = await (await fetch(`${base}/api/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "sessionadmin@college.edu", password: "collegePass123" })
+    body: JSON.stringify({ username: "coordinator@college.edu", password: "collegePass123" })
   })).json();
-  assert.ok(saLogin.ok && saLogin.token && saLogin.admin.role === "session_admin");
+  assert.ok(saLogin.ok && saLogin.token && saLogin.admin.role === "admin");
   adminToken = saLogin.token;
 
-  const weakCode = await fetch(`${base}/api/admin/faculties`, {
+  const weakFacPass = await fetch(`${base}/api/admin/faculties`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-    body: JSON.stringify({ name: "Prof. Sample", department: "CS", code: "1" })
+    body: JSON.stringify({ name: "Prof. Sample", department: "CS", username: "sample@college.edu", password: "123" })
   });
-  assert.equal(weakCode.status, 400);
+  assert.equal(weakFacPass.status, 400);
 
   const goodFac = await (await fetch(`${base}/api/admin/faculties`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-    body: JSON.stringify({ name: "Prof. Sample", department: "CS", code: "4567" })
+    body: JSON.stringify({ name: "Prof. Sample", department: "CS", username: "sample@college.edu", password: "FacultyPass123" })
   })).json();
   assert.ok(goodFac.ok);
+  assert.equal(goodFac.faculty.salt, undefined, "Salt must never be exposed");
+  assert.equal(goodFac.faculty.hash, undefined, "Hash must never be exposed");
+
+  // Duplicate faculty username rejected (including cross-role collision)
+  const dupFac = await fetch(`${base}/api/admin/faculties`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Prof. Duplicate", department: "CS", username: "SAMPLE@college.edu", password: "FacultyPass123" })
+  });
+  assert.equal(dupFac.status, 409);
+
+  // Another faculty cannot hijack another faculty's room
+  const otherFac = await (await fetch(`${base}/api/admin/faculties`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Prof. Other", department: "CS", username: "other@college.edu", password: "OtherFacPass123" })
+  })).json();
+  assert.ok(otherFac.ok);
 
   const cls = await (await fetch(`${base}/api/admin/classes`, {
     method: "POST",
@@ -165,16 +219,466 @@ test("App Creator vs College Session Admin separation and session setup", async 
   })).json();
   assert.ok(cls.ok);
 
+  // Admin can directly create a student account with username & password
+  const adminCreatedStu = await (await fetch(`${base}/api/admin/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({
+      rollNo: "23CSD010",
+      name: "Admin Created Student",
+      username: "23csd010@college.edu",
+      password: "StudentPass123",
+      roomCode
+    })
+  })).json();
+  assert.ok(adminCreatedStu.ok && adminCreatedStu.student.rollNo === "23CSD010");
+  assert.equal(adminCreatedStu.student.createdByRole, "Admin");
+  assert.equal(adminCreatedStu.student.createdBy, "Campus Coordinator");
+  assert.ok(typeof adminCreatedStu.student.createdAt === "number");
+  assert.equal(adminCreatedStu.student.hash, undefined);
+
+  const wrongFacForRoom = await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode, username: "other@college.edu", password: "OtherFacPass123" })
+  });
+  assert.equal(wrongFacForRoom.status, 403);
+
+  const badFacPass = await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode, username: "sample@college.edu", password: "WrongPassword1" })
+  });
+  assert.equal(badFacPass.status, 401);
+
   const facAuth = await (await fetch(`${base}/api/faculty/auth`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ roomCode, pin: "4567" })
+    body: JSON.stringify({ roomCode, username: "sample@college.edu", password: "FacultyPass123" })
   })).json();
   assert.ok(facAuth.ok && facAuth.token);
+  assert.ok(Array.isArray(facAuth.logs) && facAuth.logs.length >= 1);
+  assert.equal(facAuth.logs[0].roomCode, roomCode);
+  assert.equal(facAuth.logs[0].active, true);
+  assert.equal(facAuth.logs[0].tokenHash, undefined);
   facultyToken = facAuth.token;
+
+  // Unauthenticated request to /api/faculty/logs is rejected; authenticated faculty sees active session log
+  const unauthLogs = await fetch(`${base}/api/faculty/logs?room=${roomCode}`);
+  assert.equal(unauthLogs.status, 403);
+  const facLogs = await (await fetch(`${base}/api/faculty/logs?room=${roomCode}`, {
+    headers: { "X-Faculty-Token": facultyToken }
+  })).json();
+  assert.ok(facLogs.ok && facLogs.logs.some((l) => l.roomCode === roomCode && l.active === true && typeof l.durationMs === "number"));
+
+  // Faculty logout closes the active log entry with logoutAt & durationMs, then re-login creates a new log
+  const facOut = await fetch(`${base}/api/faculty/logout`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+    body: JSON.stringify({})
+  });
+  assert.equal(facOut.status, 200);
+  const facAuth2 = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode, username: "sample@college.edu", password: "FacultyPass123" })
+  })).json();
+  assert.ok(facAuth2.ok && facAuth2.token && facAuth2.logs.length >= 2);
+  assert.equal(facAuth2.logs[0].active, true);
+  assert.equal(facAuth2.logs[1].active, false);
+  assert.ok(facAuth2.logs[1].logoutAt && facAuth2.logs[1].durationMs >= 0);
+  facultyToken = facAuth2.token;
+
+  // Faculty is NOT allowed to create student login credentials
+  const facBlockedCreateStu = await fetch(`${base}/api/faculty/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+    body: JSON.stringify({
+      roomCode,
+      rollNo: "23CSD011",
+      name: "Faculty Attempt",
+      username: "23csd011@college.edu",
+      password: "StudentPass123"
+    })
+  });
+  assert.equal(facBlockedCreateStu.status, 403);
+
+  // Admin dashboard Students Info returns Admin-created student with creator & timestamp
+  const stuDash = await (await fetch(`${base}/api/admin/dashboard`, {
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  const sAdmin = stuDash.students.find((s) => s.rollNo === "23CSD010");
+  assert.ok(sAdmin && sAdmin.createdByRole === "Admin" && sAdmin.createdBy === "Campus Coordinator" && sAdmin.createdAt);
+
+  // Faculty can log in WITHOUT roomCode, then join existing room or create a new room from dashboard
+  const facNoRoom = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "sample@college.edu", password: "FacultyPass123" })
+  })).json();
+  assert.ok(facNoRoom.ok && facNoRoom.token);
+  assert.equal(facNoRoom.roomCode, "");
+  assert.ok(Array.isArray(facNoRoom.rooms) && facNoRoom.rooms.some((r) => r.roomCode === roomCode));
+  // Single-device login invalidates the faculty member's prior token (facAuth2)
+  assert.equal((await fetch(`${base}/api/faculty/me`, {
+    headers: { "X-Faculty-Token": facultyToken }
+  })).status, 401);
+  facultyToken = facNoRoom.token;
+
+  const facJoinRoom = await (await fetch(`${base}/api/faculty/join-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facNoRoom.token },
+    body: JSON.stringify({ roomCode })
+  })).json();
+  assert.ok(facJoinRoom.ok && facJoinRoom.roomCode === roomCode && facJoinRoom.logs.some((l) => l.roomCode === roomCode && l.active));
+
+  const facCreatedRoom = await (await fetch(`${base}/api/faculty/rooms`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facNoRoom.token },
+    body: JSON.stringify({ name: "CS-305 Networks", roomCode: "FC01" })
+  }));
+  assert.equal(facCreatedRoom.status, 201);
+  const facCreatedRoomBody = await facCreatedRoom.json();
+  assert.ok(facCreatedRoomBody.ok && facCreatedRoomBody.roomCode === "FC01" && facCreatedRoomBody.rooms.some((r) => r.roomCode === "FC01"));
+
+  // Admin-created student can log in WITHOUT roomCode, then join a room after dashboard opens
+  const admStuLogin = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "23csd010@college.edu", password: "StudentPass123" })
+  })).json();
+  assert.ok(admStuLogin.ok && admStuLogin.token && admStuLogin.rollNo === "23CSD010");
+  assert.equal(admStuLogin.roomCode, "");
+  const admStuJoin = await (await fetch(`${base}/api/student/switch-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": admStuLogin.token },
+    body: JSON.stringify({ roomCode })
+  })).json();
+  assert.ok(admStuJoin.ok && admStuJoin.roomCode === roomCode);
+
+  // Admin Students Info hierarchy: Departments -> Sections -> Student CRUD (Create, Read, Update, Delete)
+  const deptRes = await fetch(`${base}/api/admin/departments`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Computer Science", code: "CSE" })
+  });
+  assert.equal(deptRes.status, 201);
+  const deptBody = await deptRes.json();
+  assert.ok(deptBody.ok && deptBody.department.name === "Computer Science" && deptBody.department.code === "CSE");
+  const deptId = deptBody.department.id;
+
+  const dupDept = await fetch(`${base}/api/admin/departments`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Computer Science", code: "CSE2" })
+  });
+  assert.equal(dupDept.status, 409);
+
+  // Reject invalid semester (only Semester 1 and 2 are permitted)
+  const badSecSem = await fetch(`${base}/api/admin/sections`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ departmentId: deptId, name: "Section Bad", semester: "3" })
+  });
+  assert.equal(badSecSem.status, 400);
+
+  const secRes = await fetch(`${base}/api/admin/sections`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ departmentId: deptId, name: "Section A", year: "2", semester: "1" })
+  });
+  assert.equal(secRes.status, 201);
+  const secBody = await secRes.json();
+  assert.ok(secBody.ok && secBody.section.name === "Section A" && secBody.section.year === "2nd Year" && secBody.section.semester === "Semester 1" && secBody.section.departmentId === deptId);
+  const sectionId = secBody.section.id;
+
+  const dupSec = await fetch(`${base}/api/admin/sections`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ departmentId: deptId, name: "Section A", year: "2nd Year", semester: "Semester 1" })
+  });
+  assert.equal(dupSec.status, 409);
+
+  // Create student inside Department -> Section (without requiring roomCode)
+  const secStuCreate = await fetch(`${base}/api/admin/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({
+      rollNo: "23CSE101",
+      name: "Kiran Rao",
+      username: "kiran101@college.edu",
+      password: "InitialPass123",
+      departmentId: deptId,
+      sectionId
+    })
+  });
+  assert.equal(secStuCreate.status, 201);
+  const secStuBody = await secStuCreate.json();
+  assert.ok(secStuBody.ok && secStuBody.student.departmentName === "Computer Science" && secStuBody.student.sectionName === "Section A" && secStuBody.student.year === "2nd Year" && secStuBody.student.semester === "Semester 1");
+  assert.equal(secStuBody.student.roomCode, "");
+
+  // Update student details (Name, Username, Password, Year) inside section
+  const secStuUpdate = await fetch(`${base}/api/admin/students/${encodeURIComponent(secStuBody.student.id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({
+      name: "Kiran R Updated",
+      username: "kiran.updated@college.edu",
+      password: "UpdatedPass456",
+      year: "3"
+    })
+  });
+  assert.equal(secStuUpdate.status, 200);
+  const secStuUpdated = await secStuUpdate.json();
+  assert.ok(secStuUpdated.ok && secStuUpdated.student.name === "Kiran R Updated" && secStuUpdated.student.username === "kiran.updated@college.edu" && secStuUpdated.student.year === "3rd Year");
+
+  // Old username/password fail; new username/password succeed
+  const oldCredTry = await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "kiran101@college.edu", password: "InitialPass123" })
+  });
+  assert.equal(oldCredTry.status, 401);
+
+  const newCredTry = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "kiran.updated@college.edu", password: "UpdatedPass456" })
+  })).json();
+  assert.ok(newCredTry.ok && newCredTry.token && newCredTry.rollNo === "23CSE101");
+
+  // Create & update Faculty linked to created Department
+  const deptFacCreate = await fetch(`${base}/api/admin/faculties`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({
+      name: "Prof. Dept Lead",
+      departmentId: deptId,
+      year: "2",
+      username: "deptlead@college.edu",
+      password: "DeptFacPass123"
+    })
+  });
+  assert.equal(deptFacCreate.status, 201);
+  const deptFacBody = await deptFacCreate.json();
+  assert.ok(deptFacBody.ok && deptFacBody.faculty.departmentId === deptId && deptFacBody.faculty.department === "Computer Science" && deptFacBody.faculty.year === "2nd Year");
+
+  const deptFacUpd = await fetch(`${base}/api/admin/faculties/${encodeURIComponent(deptFacBody.faculty.id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({
+      name: "Prof. Dept Updated",
+      username: "deptlead.new@college.edu",
+      password: "DeptFacPass456",
+      departmentId: deptId,
+      year: "3rd Year"
+    })
+  });
+  assert.equal(deptFacUpd.status, 200);
+  const deptFacUpdated = await deptFacUpd.json();
+  assert.ok(deptFacUpdated.ok && deptFacUpdated.faculty.name === "Prof. Dept Updated" && deptFacUpdated.faculty.username === "deptlead.new@college.edu" && deptFacUpdated.faculty.year === "3rd Year");
+
+  const newFacCredTry = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "deptlead.new@college.edu", password: "DeptFacPass456" })
+  })).json();
+  assert.ok(newFacCredTry.ok && newFacCredTry.facultyName === "Prof. Dept Updated");
+
+  // Update Department & Section names, delete Student, delete Section, delete Department
+  const updDept = await (await fetch(`${base}/api/admin/departments/${encodeURIComponent(deptId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Computer Science & Eng", code: "CSE" })
+  })).json();
+  assert.ok(updDept.ok && updDept.department.name === "Computer Science & Eng");
+  assert.equal(updDept.dashboard.departments.find((d) => d.id === deptId).facultyCount, 1);
+  assert.equal(updDept.dashboard.faculties.find((f) => f.id === deptFacBody.faculty.id).department, "Computer Science & Eng");
+
+  const updSec = await (await fetch(`${base}/api/admin/sections/${encodeURIComponent(sectionId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Section B", year: "3", semester: "2" })
+  })).json();
+  assert.ok(updSec.ok && updSec.section.name === "Section B" && updSec.section.year === "3rd Year" && updSec.section.semester === "Semester 2");
+  assert.equal(updSec.dashboard.students.find((s) => s.id === secStuBody.student.id).semester, "Semester 2", "Changing section semester must update all students in the section");
+
+  const delSecStu = await (await fetch(`${base}/api/admin/students/${encodeURIComponent(secStuBody.student.id)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  assert.ok(delSecStu.ok && !delSecStu.dashboard.students.some((s) => s.id === secStuBody.student.id));
+
+  const delSec = await (await fetch(`${base}/api/admin/sections/${encodeURIComponent(sectionId)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  assert.ok(delSec.ok && !delSec.dashboard.sections.some((s) => s.id === sectionId));
+
+  const delDept = await (await fetch(`${base}/api/admin/departments/${encodeURIComponent(deptId)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  assert.ok(delDept.ok && !delDept.dashboard.departments.some((d) => d.id === deptId));
+  assert.equal(delDept.dashboard.faculties.find((f) => f.id === deptFacBody.faculty.id).departmentId, "");
+
+  await fetch(`${base}/api/admin/faculties/${encodeURIComponent(deptFacBody.faculty.id)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  });
+
+  // Admin SmartDataExtractor: Upload CSV file via /api/admin/extract -> Import to Spot DB via /api/admin/import-records
+  const unauthExtract = await fetch(`${base}/api/admin/extract`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rawText: "23IMP101 | Test | test@college.edu" })
+  });
+  assert.equal(unauthExtract.status, 403);
+
+  const importCsv = "Roll No,Name,Username,Department,Year,Semester,Section,Type\n23 imp 101,  priya   menon , PRIYA.IMP@COLLEGE.EDU , aiml , 2 , 1 , section a , student\n, dr. bulk tester , bulk.fac@college.edu , aiml , 2nd year , 2nd sem , , faculty\n23 imp 102, Invalid Sem Student, badsem@college.edu, aiml, 2, 3, section a, student\n";
+  const extRes = await fetch(`${base}/api/admin/extract`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({
+      fileName: "bulk_import.csv",
+      dataBase64: `data:text/csv;base64,${Buffer.from(importCsv, "utf8").toString("base64")}`,
+      targetType: "auto",
+      autoFillCredentials: true,
+      useAi: false
+    })
+  });
+  assert.equal(extRes.status, 200);
+  const extBody = await extRes.json();
+  assert.ok(extBody.ok && extBody.validation.summary.valid_students_count === 1 && extBody.validation.summary.valid_faculties_count === 1);
+  assert.equal(extBody.validation.summary.invalid_count, 1, "Semester outside 1/2 must be rejected in extractor validation");
+  const importedStu = extBody.validation.valid_students[0];
+  const importedFac = extBody.validation.valid_faculties[0];
+  assert.equal(importedStu.roll_no, "23IMP101");
+  assert.equal(importedStu.name, "Priya Menon");
+  assert.equal(importedStu.year, "2nd Year");
+  assert.equal(importedStu.semester, "Semester 1");
+  assert.equal(importedFac.name, "Dr. Bulk Tester");
+  assert.equal(importedFac.year, "2nd Year");
+  assert.equal(importedFac.semester, "Semester 2");
+
+  const outJsonRes = await fetch(`${base}${extBody.output_files.json}`, {
+    headers: { "X-Admin-Token": adminToken }
+  });
+  assert.equal(outJsonRes.status, 200);
+
+  const outCsvRes = await fetch(`${base}${extBody.output_files.csv}`, {
+    headers: { "X-Admin-Token": adminToken }
+  });
+  assert.equal(outCsvRes.status, 200);
+  const csvText = await outCsvRes.text();
+  const csvLines = csvText.trim().split(/\r?\n/);
+  assert.ok(csvLines[0].split(",").includes("password"), "Downloaded CSV header must include password column");
+  assert.ok(csvText.includes(importedStu.password), "Downloaded CSV must contain student password");
+  assert.ok(csvText.includes(importedFac.password), "Downloaded CSV must contain faculty password");
+
+  const impCommitRes = await fetch(`${base}/api/admin/import-records`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ records: [importedStu, importedFac] })
+  });
+  assert.equal(impCommitRes.status, 200);
+  const impCommitBody = await impCommitRes.json();
+  assert.equal(impCommitBody.insertedStudents, 1);
+  assert.equal(impCommitBody.insertedFaculties, 1);
+  assert.equal(impCommitBody.rejected.length, 0);
+
+  // Imported student & faculty can log in immediately using generated policy passwords
+  const impStuLogin = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: importedStu.username, password: importedStu.password })
+  })).json();
+  assert.ok(impStuLogin.ok && impStuLogin.rollNo === "23IMP101");
+
+  const impFacLogin = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: importedFac.username, password: importedFac.password })
+  })).json();
+  assert.ok(impFacLogin.ok && impFacLogin.facultyName === "Dr. Bulk Tester");
+
+  // Clean up imported test records
+  const createdImpStu = impCommitBody.dashboard.students.find((s) => s.rollNo === "23IMP101");
+  const createdImpFac = impCommitBody.dashboard.faculties.find((f) => f.username === "bulk.fac@college.edu");
+  const createdImpDept = impCommitBody.dashboard.departments.find((d) => d.name.toUpperCase() === "AIML");
+  if (createdImpStu) await fetch(`${base}/api/admin/students/${createdImpStu.id}`, { method: "DELETE", headers: { "X-Admin-Token": adminToken } });
+  if (createdImpFac) await fetch(`${base}/api/admin/faculties/${createdImpFac.id}`, { method: "DELETE", headers: { "X-Admin-Token": adminToken } });
+  if (createdImpDept) await fetch(`${base}/api/admin/departments/${createdImpDept.id}`, { method: "DELETE", headers: { "X-Admin-Token": adminToken } });
 });
 
-test("Empty uploads and unauthenticated upvotes are rejected", async () => {
+test("Student registration, duplicate prevention, credential verification, and authenticated actions", async () => {
+  // Unauthenticated access to snapshot, stream, items, reviews, quiz is rejected
+  const unauthSnap = await fetch(`${base}/api/snapshot?room=${roomCode}&role=student&rollNo=23CSD041`);
+  assert.equal(unauthSnap.status, 401);
+
+  const unauthPost = await fetch(`${base}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode, rollNo: "23CSD041", type: "doubt", text: "Spoofed post" })
+  });
+  assert.equal(unauthPost.status, 401);
+
+  // Student 1 signs up without roomCode, then joins room from dashboard
+  const s1Reg = await (await fetch(`${base}/api/student/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Student One",
+      rollNo: "23CSD041",
+      username: "23csd041@college.edu",
+      password: "StudentPass123"
+    })
+  })).json();
+  assert.ok(s1Reg.ok && s1Reg.token && s1Reg.rollNo === "23CSD041" && s1Reg.roomCode === "");
+  studentToken1 = s1Reg.token;
+  const s1JoinRoom = await (await fetch(`${base}/api/student/switch-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+    body: JSON.stringify({ roomCode })
+  })).json();
+  assert.ok(s1JoinRoom.ok && s1JoinRoom.roomCode === roomCode);
+
+  // Duplicate student rollNo or duplicate username is rejected
+  const dupRoll = await fetch(`${base}/api/student/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Imposter",
+      rollNo: "23csd041",
+      username: "imposter@college.edu",
+      password: "StudentPass123",
+      roomCode
+    })
+  });
+  assert.equal(dupRoll.status, 409);
+
+  const dupUser = await fetch(`${base}/api/student/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Imposter Two",
+      rollNo: "23CSD099",
+      username: "23CSD041@college.edu",
+      password: "StudentPass123",
+      roomCode
+    })
+  });
+  assert.equal(dupUser.status, 409);
+
+  // Incorrect password on student login is rejected
+  const badStuLogin = await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "23csd041@college.edu", password: "WrongPassword1", roomCode })
+  });
+  assert.equal(badStuLogin.status, 401);
+
+  // Empty upload rejected
   const emptyFile = await fetch(`${base}/api/resources`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -182,19 +686,141 @@ test("Empty uploads and unauthenticated upvotes are rejected", async () => {
   });
   assert.equal(emptyFile.status, 400);
 
+  // Authenticated student posts doubt
   const post = await (await fetch(`${base}/api/items`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ roomCode, clientId: "s1", rollNo: "23CSD041", type: "doubt", text: "Test <script>alert(1)</script>" })
+    headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+    body: JSON.stringify({ roomCode, type: "doubt", text: "Test <script>alert(1)</script>" })
   })).json();
   assert.ok(post.item && post.item.id);
 
+  // Attempting to spoof another Roll No while logged in as Student 1 is rejected
+  const spoofPost = await fetch(`${base}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+    body: JSON.stringify({ roomCode, rollNo: "23CSD999", type: "doubt", text: "Spoof" })
+  });
+  assert.equal(spoofPost.status, 403);
+
+  // Unauthenticated upvote is rejected
   const badVote = await fetch(`${base}/api/items/${post.item.id}/upvote`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ roomCode, clientId: "s2" })
   });
-  assert.equal(badVote.status, 400);
+  assert.equal(badVote.status, 401);
+
+  // Student switching rooms from dashboard
+  const unauthSwitch = await fetch(`${base}/api/student/switch-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode: "TS88" })
+  });
+  assert.equal(unauthSwitch.status, 401);
+
+  const missingRoomSwitch = await fetch(`${base}/api/student/switch-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+    body: JSON.stringify({ roomCode: "NOPE" })
+  });
+  assert.equal(missingRoomSwitch.status, 404);
+
+  const facList = await (await fetch(`${base}/api/admin/dashboard`, {
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  const secondCls = await (await fetch(`${base}/api/admin/classes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "CS-102", roomCode: "TS88", facultyId: facList.faculties[0].id })
+  })).json();
+  assert.ok(secondCls.ok);
+
+  const switched = await (await fetch(`${base}/api/student/switch-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+    body: JSON.stringify({ roomCode: "TS88" })
+  })).json();
+  assert.ok(switched.ok && switched.roomCode === "TS88" && switched.className === "CS-102");
+
+  const switchedBack = await (await fetch(`${base}/api/student/switch-room`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+    body: JSON.stringify({ roomCode })
+  })).json();
+  assert.ok(switchedBack.ok && switchedBack.roomCode === roomCode);
+
+  // Student Forgot Password -> notifies Admin in dashboard -> Admin changes password -> Admin can delete student
+  const resetTargetStu = await (await fetch(`${base}/api/student/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Forgot Pass Student",
+      rollNo: "23CSD077",
+      username: "23csd077@college.edu",
+      password: "OldPassword1"
+    })
+  })).json();
+  assert.ok(resetTargetStu.ok && resetTargetStu.student.id);
+
+  const forgotRes = await (await fetch(`${base}/api/student/forgot-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      rollNo: "23CSD077",
+      username: "23csd077@college.edu",
+      note: "Locked out before quiz"
+    })
+  })).json();
+  assert.ok(forgotRes.ok);
+
+  const dashWithReset = await (await fetch(`${base}/api/admin/dashboard`, {
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  const pendingReq = (dashWithReset.passwordResetRequests || []).find((r) => r.rollNo === "23CSD077");
+  assert.ok(pendingReq && pendingReq.status === "pending" && pendingReq.note === "Locked out before quiz");
+
+  const resetApply = await (await fetch(`${base}/api/admin/students/${encodeURIComponent(resetTargetStu.student.id)}/reset-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ newPassword: "NewPassword2" })
+  })).json();
+  assert.ok(resetApply.ok);
+  assert.ok(!(resetApply.dashboard.passwordResetRequests || []).some((r) => r.rollNo === "23CSD077"));
+
+  // Old password fails and old token is revoked; new password succeeds
+  const oldPassTry = await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "23csd077@college.edu", password: "OldPassword1" })
+  });
+  assert.equal(oldPassTry.status, 401);
+
+  const newPassTry = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "23csd077@college.edu", password: "NewPassword2" })
+  })).json();
+  assert.ok(newPassTry.ok && newPassTry.token);
+
+  // Admin deletes student from database -> token revoked, login rejected, 404 on repeat delete
+  const delStuRes = await (await fetch(`${base}/api/admin/students/${encodeURIComponent(resetTargetStu.student.id)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  })).json();
+  assert.ok(delStuRes.ok && !delStuRes.dashboard.students.some((s) => s.id === resetTargetStu.student.id));
+
+  const deletedStuLogin = await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "23csd077@college.edu", password: "NewPassword2" })
+  });
+  assert.equal(deletedStuLogin.status, 401);
+
+  const repeatDel = await fetch(`${base}/api/admin/students/${encodeURIComponent(resetTargetStu.student.id)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  });
+  assert.equal(repeatDel.status, 404);
 });
 
 test("Gemini-only quiz generation, answer secrecy before submission, scoring, and duplicate block", async () => {
@@ -299,13 +925,15 @@ test("Gemini-only quiz generation, answer secrecy before submission, scoring, an
 
     assert.ok(sawPdfInline && sawTopicPrompt);
 
-    await origFetch(`${base}/api/student/enter`, {
+    const s1Login = await (await origFetch(`${base}/api/student/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD041", clientId: "s1" })
-    });
+      body: JSON.stringify({ roomCode, username: "23csd041@college.edu", password: "StudentPass123" })
+    })).json();
+    assert.ok(s1Login.ok && s1Login.token);
+    studentToken1 = s1Login.token;
 
-    const preLaunch = await readSseSnapshot(`room=${roomCode}&role=student&clientId=s1&rollNo=23CSD041`);
+    const preLaunch = await readSseSnapshot(`room=${roomCode}&role=student`, { "X-Student-Token": studentToken1 });
     assert.equal(preLaunch.quiz, null);
 
     const launched = await (await origFetch(`${base}/api/quiz/launch`, {
@@ -315,7 +943,7 @@ test("Gemini-only quiz generation, answer secrecy before submission, scoring, an
     })).json();
     assert.ok(launched.ok && launched.quiz.launched);
 
-    const liveSnap = await readSseSnapshot(`room=${roomCode}&role=student&clientId=s1&rollNo=23CSD041`);
+    const liveSnap = await readSseSnapshot(`room=${roomCode}&role=student`, { "X-Student-Token": studentToken1 });
     assert.ok(liveSnap.quiz && liveSnap.quiz.questions.every((q) => q.correctIndices === undefined));
 
     const answers = {};
@@ -323,16 +951,16 @@ test("Gemini-only quiz generation, answer secrecy before submission, scoring, an
 
     const submitted = await (await origFetch(`${base}/api/quiz/submit`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD041", answers })
+      headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+      body: JSON.stringify({ roomCode, answers })
     })).json();
     assert.equal(submitted.quiz.mySubmission.score, 4);
     assert.ok(Array.isArray(submitted.quiz.questions[0].correctIndices));
 
     const dup = await origFetch(`${base}/api/quiz/submit`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD041", answers })
+      headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+      body: JSON.stringify({ roomCode, answers })
     });
     assert.equal(dup.status, 409);
 
@@ -349,8 +977,8 @@ test("Gemini-only quiz generation, answer secrecy before submission, scoring, an
     const wrongIndex = [0, 1, 2, 3].find((i) => !q0.correctIndices.includes(i));
     const kPick1 = await (await origFetch(`${base}/api/quiz/answer`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD041", questionId: q0.id, selectedIndices: [wrongIndex] })
+      headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+      body: JSON.stringify({ roomCode, questionId: q0.id, selectedIndices: [wrongIndex] })
     })).json();
     assert.ok(kPick1.ok && kPick1.pendingDecision === true);
     assert.equal(kPick1.answer.points, null, "Points must NOT be added before timer finishes");
@@ -359,8 +987,8 @@ test("Gemini-only quiz generation, answer secrecy before submission, scoring, an
     // Student changes selection before timer ends — still 0 pts until timer finishes
     const kPick2 = await (await origFetch(`${base}/api/quiz/answer`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD041", questionId: q0.id, selectedIndices: q0.correctIndices })
+      headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+      body: JSON.stringify({ roomCode, questionId: q0.id, selectedIndices: q0.correctIndices })
     })).json();
     assert.ok(kPick2.ok && kPick2.answer.decided === false);
     assert.equal(kPick2.quiz.myPoints, 0);
@@ -376,8 +1004,8 @@ test("Gemini-only quiz generation, answer secrecy before submission, scoring, an
 
     const afterReveal = await origFetch(`${base}/api/quiz/answer`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD041", questionId: q0.id, selectedIndices: q0.correctIndices })
+      headers: { "Content-Type": "application/json", "X-Student-Token": studentToken1 },
+      body: JSON.stringify({ roomCode, questionId: q0.id, selectedIndices: q0.correctIndices })
     });
     assert.equal(afterReveal.status, 409, "Cannot answer after timer completed / reveal");
 
@@ -402,17 +1030,45 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
   try {
     process.env.GEMINI_API_KEY = "test-gemini-key";
 
-    const dA = await (await origFetch(`${base}/api/items`, {
+    const sAReg = await (await origFetch(`${base}/api/student/signup`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, clientId: "sA", rollNo: "23CSD051", type: "doubt", text: "Why does B+ tree store all values in leaves?" })
+      body: JSON.stringify({
+        name: "Student A",
+        rollNo: "23CSD051",
+        username: "23csd051@college.edu",
+        password: "StudentPass123",
+        roomCode
+      })
+    })).json();
+    assert.ok(sAReg.ok && sAReg.token);
+    const tokenA = sAReg.token;
+
+    const sBReg = await (await origFetch(`${base}/api/student/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Student B",
+        rollNo: "23CSD052",
+        username: "23csd052@college.edu",
+        password: "StudentPass123",
+        roomCode
+      })
+    })).json();
+    assert.ok(sBReg.ok && sBReg.token);
+    studentToken2 = sBReg.token;
+
+    const dA = await (await origFetch(`${base}/api/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Student-Token": tokenA },
+      body: JSON.stringify({ roomCode, type: "doubt", text: "Why does B+ tree store all values in leaves?" })
     })).json();
     assert.ok(dA.item && dA.item.id);
 
     const dB = await (await origFetch(`${base}/api/items`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, clientId: "sB", rollNo: "23CSD052", type: "doubt", text: "What is primary key uniqueness?" })
+      headers: { "Content-Type": "application/json", "X-Student-Token": studentToken2 },
+      body: JSON.stringify({ roomCode, type: "doubt", text: "What is primary key uniqueness?" })
     })).json();
     assert.ok(dB.item && dB.item.id);
 
@@ -466,20 +1122,20 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     assert.ok(!answeredIds.includes(dB.item.id), "Manually answered doubt B must not be overwritten");
 
     // Student keeps dashboard after End Class, can read private answer ONLY after End Class, and cannot post new live doubts
-    const snapA = await readSseSnapshot(`room=${roomCode}&role=student&clientId=sA&rollNo=23CSD051`);
+    const snapA = await readSseSnapshot(`room=${roomCode}&role=student`, { "X-Student-Token": tokenA });
     assert.equal(snapA.classEnded, true);
     const itemAForOwner = snapA.items.find((i) => i.id === dA.item.id);
     assert.ok(itemAForOwner.aiAnswer && itemAForOwner.aiAnswer.text.includes("B+ trees"));
 
     const postAfterEnd = await origFetch(`${base}/api/items`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, clientId: "sA", rollNo: "23CSD051", type: "doubt", text: "Late doubt" })
+      headers: { "Content-Type": "application/json", "X-Student-Token": tokenA },
+      body: JSON.stringify({ roomCode, type: "doubt", text: "Late doubt" })
     });
     assert.equal(postAfterEnd.status, 409, "New live doubts should pause once class ends");
 
     // Verify Student B sees facultyAnswer on Doubt B, and cannot see Student A's private AI answer
-    const snapB = await readSseSnapshot(`room=${roomCode}&role=student&clientId=sB&rollNo=23CSD052`);
+    const snapB = await readSseSnapshot(`room=${roomCode}&role=student`, { "X-Student-Token": studentToken2 });
     const itemBForClass = snapB.items.find((i) => i.id === dB.item.id);
     assert.ok(itemBForClass.facultyAnswer.text.includes("unique non-null"));
     const itemAForOther = snapB.items.find((i) => i.id === dA.item.id);
@@ -489,15 +1145,15 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     // Verify student review submits once and is locked against edits
     const firstRev = await origFetch(`${base}/api/reviews`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD051", rating: 5, tags: ["Good Pace"], comment: "Clear class" })
+      headers: { "Content-Type": "application/json", "X-Student-Token": tokenA },
+      body: JSON.stringify({ roomCode, rating: 5, tags: ["Good Pace"], comment: "Clear class" })
     });
     assert.equal(firstRev.status, 201);
 
     const secondRev = await origFetch(`${base}/api/reviews`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomCode, rollNo: "23CSD051", rating: 1, tags: ["Too Fast"], comment: "Changed mind" })
+      headers: { "Content-Type": "application/json", "X-Student-Token": tokenA },
+      body: JSON.stringify({ roomCode, rating: 1, tags: ["Too Fast"], comment: "Changed mind" })
     });
     assert.equal(secondRev.status, 409, "Student feedback must lock after first submission");
 
@@ -510,7 +1166,9 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     assert.ok(lobbyOpen.ok && lobbyOpen.quiz.phase === "lobby");
 
     // Only 1 student enters live quiz lobby -> starting for minStudents: 2 must block with 409
-    await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&clientId=sA&rollNo=23CSD051&inQuiz=1`);
+    await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&inQuiz=1`, {
+      headers: { "X-Student-Token": tokenA }
+    });
     const prematureStart = await origFetch(`${base}/api/quiz/control`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
@@ -519,7 +1177,9 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     assert.equal(prematureStart.status, 409);
 
     // Second student enters live quiz lobby -> counts match & start succeeds together
-    const s2Snap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&clientId=sB&rollNo=23CSD052&inQuiz=1`)).json();
+    const s2Snap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&inQuiz=1`, {
+      headers: { "X-Student-Token": studentToken2 }
+    })).json();
     assert.equal(s2Snap.quiz.quizLiveCount, 2);
     const syncedStart = await (await origFetch(`${base}/api/quiz/control`, {
       method: "POST",
@@ -529,7 +1189,9 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     assert.ok(syncedStart.ok && syncedStart.quiz.phase === "question");
 
     // Verify HTTP polling fallback /api/snapshot and ADMIN_SETUP_KEY guard + DATA_DIR persistence
-    const pollSnap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student&clientId=sA&rollNo=23CSD051`)).json();
+    const pollSnap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student`, {
+      headers: { "X-Student-Token": tokenA }
+    })).json();
     assert.equal(pollSnap.roomCode, roomCode);
     assert.ok(pollSnap.items.some((i) => i.id === dA.item.id && i.aiAnswer));
 
@@ -541,7 +1203,7 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
       const blockedSignup = await origFetch(`${base}/api/admin/signup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Stranger", username: "stranger@test.edu", password: "pass123" })
+        body: JSON.stringify({ name: "Stranger", username: "stranger@test.edu", password: "StrangerPass123" })
       });
       assert.equal(blockedSignup.status, 403);
     } finally {
@@ -554,6 +1216,21 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     assert.ok(savedState.roomsState && savedState.roomsState[roomCode], "Active room state should persist in db.json");
     assert.ok(Array.isArray(savedState.adminSessions) && savedState.adminSessions.length > 0, "Admin sessions should persist in db.json");
 
+    // Verify no plaintext passwords/codes or raw session tokens are persisted in db.json
+    const dbRawText = JSON.stringify(savedState);
+    assert.ok(!dbRawText.includes("FacultyPass123") && !dbRawText.includes("StudentPass123") && !dbRawText.includes("samplePass123"));
+    assert.ok(!dbRawText.includes(adminToken) && !dbRawText.includes(facultyToken) && !dbRawText.includes(tokenA));
+    assert.ok(savedState.faculties.every((f) => f.salt && f.hash && !f.code));
+    assert.ok(savedState.students.every((s) => s.salt && s.hash));
+
+    // Verify Admin dashboard never exposes hashes, salts, or codes
+    const dash = await (await origFetch(`${base}/api/admin/dashboard`, {
+      headers: { "X-Admin-Token": adminToken }
+    })).json();
+    assert.ok(dash.faculties.every((f) => !f.hash && !f.salt && !f.code));
+    assert.ok(dash.students.every((s) => !s.hash && !s.salt));
+    assert.ok(dash.classes.every((c) => !c.facultyCode));
+
     // Verify Faculty Clean Room wipes all room items, quiz, reviews, and resources in one action
     const cleanRes = await (await origFetch(`${base}/api/session/control`, {
       method: "POST",
@@ -562,16 +1239,657 @@ test("Post-class missed doubts support manual faculty reply and 1-click private 
     })).json();
     assert.ok(cleanRes.ok && cleanRes.cleaned === true);
 
-    const cleanedSnap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&facultyToken=${encodeURIComponent(facultyToken)}`)).json();
+    const cleanedSnap = await (await origFetch(`${base}/api/snapshot?room=${roomCode}&role=faculty`, {
+      headers: { "X-Faculty-Token": facultyToken }
+    })).json();
     assert.equal(cleanedSnap.items.length, 0);
     assert.equal(cleanedSnap.resources.length, 0);
     assert.equal(cleanedSnap.quiz, null);
     assert.equal(cleanedSnap.classEnded, false);
     assert.equal(cleanedSnap.review.open, false);
     assert.equal(cleanedSnap.review.totalReviews, 0);
+
+    // Verify logout revokes student token immediately
+    const logoutRes = await origFetch(`${base}/api/student/logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Student-Token": tokenA },
+      body: JSON.stringify({})
+    });
+    assert.equal(logoutRes.status, 200);
+    const afterLogoutSnap = await origFetch(`${base}/api/snapshot?room=${roomCode}&role=student`, {
+      headers: { "X-Student-Token": tokenA }
+    });
+    assert.equal(afterLogoutSnap.status, 401);
   } finally {
     global.fetch = origFetch;
     if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevKey;
   }
+});
+
+test("Dashboard authorization, URL/IDOR protection, and simultaneous multi-user isolation", async () => {
+  // 1. Unauthenticated users cannot access protected dashboards, profiles, or active class directory
+  assert.equal((await fetch(`${base}/api/student/me`)).status, 401);
+  assert.equal((await fetch(`${base}/api/faculty/me`)).status, 401);
+  assert.equal((await fetch(`${base}/api/admin/me`)).status, 401);
+  assert.equal((await fetch(`${base}/api/admin/dashboard`)).status, 403);
+  assert.equal((await fetch(`${base}/api/faculty/logs`)).status, 403);
+  assert.equal((await fetch(`${base}/api/snapshot?room=${roomCode}&role=student`)).status, 401);
+  assert.equal((await fetch(`${base}/api/stream?room=${roomCode}&role=faculty`)).status, 401);
+
+  const unauthInfo = await (await fetch(`${base}/api/info`)).json();
+  assert.deepEqual(unauthInfo.classes, []);
+
+  // Ensure room TS99 is open and clean for Student/Faculty isolation checks
+  await fetch(`${base}/api/session/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+    body: JSON.stringify({ roomCode, action: "clean_room" })
+  });
+
+  // 2. Simultaneous login of two Students (User A in room TS99, User B in room TS88 + another Student C in TS99) + second Faculty
+  const stuALogin = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode, username: "23csd051@college.edu", password: "StudentPass123" })
+  })).json();
+  assert.ok(stuALogin.ok && stuALogin.token);
+
+  const stuBLogin = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode: "TS88", username: "23csd052@college.edu", password: "StudentPass123" })
+  })).json();
+  assert.ok(stuBLogin.ok && stuBLogin.token);
+
+  const stuCLogin = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode, username: "23csd041@college.edu", password: "StudentPass123" })
+  })).json();
+  assert.ok(stuCLogin.ok && stuCLogin.token);
+
+  const facOtherAuth = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "other@college.edu", password: "OtherFacPass123" })
+  })).json();
+  assert.ok(facOtherAuth.ok && facOtherAuth.token);
+
+  const facOtherNewRoom = await (await fetch(`${base}/api/faculty/rooms`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facOtherAuth.token },
+    body: JSON.stringify({ name: "Physics Lab", roomCode: "OT01" })
+  })).json();
+  assert.ok(facOtherNewRoom.ok && facOtherNewRoom.roomCode === "OT01");
+
+  // 3. Profile endpoints return ONLY logged-in user's personal info & reject URL userId/rollNo tampering
+  const meA = await (await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  })).json();
+  assert.ok(meA.ok && meA.student.id === stuALogin.student.id && meA.student.rollNo === "23CSD051");
+
+  const meB = await (await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": stuBLogin.token }
+  })).json();
+  assert.ok(meB.ok && meB.student.id === stuBLogin.student.id && meB.student.rollNo === "23CSD052");
+
+  // User A tampering URL query params (?studentId, ?userId, ?rollNo) -> 403
+  assert.equal((await fetch(`${base}/api/student/me?studentId=${encodeURIComponent(meB.student.id)}`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/student/me?userId=${encodeURIComponent(meB.student.id)}`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/student/me?rollNo=23CSD052`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  })).status, 403);
+
+  // User A cannot access another room's snapshot, stream, resources, or post without joining it
+  const facShareRes = await (await fetch(`${base}/api/resources`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facultyToken },
+    body: JSON.stringify({
+      roomCode,
+      title: "Room TS99 Secret Sheet",
+      fileName: "secret.txt",
+      dataBase64: `data:text/plain;base64,${Buffer.from("RoomTS99Only", "utf8").toString("base64")}`
+    })
+  })).json();
+  assert.ok(facShareRes.ok && facShareRes.resource.downloadUrl);
+
+  assert.equal((await fetch(`${base}/api/snapshot?room=${roomCode}&role=student`, {
+    headers: { "X-Student-Token": stuBLogin.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/stream?room=${roomCode}&role=student`, {
+    headers: { "X-Student-Token": stuBLogin.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}${facShareRes.resource.downloadUrl}`, {
+    headers: { "X-Student-Token": stuBLogin.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": stuBLogin.token },
+    body: JSON.stringify({ roomCode, type: "doubt", text: "Unauthorized cross-room post" })
+  })).status, 403);
+
+  // Joined Student A CAN download resource in their joined room TS99
+  const allowedDl = await fetch(`${base}${facShareRes.resource.downloadUrl}`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  });
+  assert.equal(allowedDl.status, 200);
+  assert.equal(await allowedDl.text(), "RoomTS99Only");
+
+  // 4. Simultaneous users in same room (Student A & Student C) keep private mistake alerts strictly isolated
+  const pA = await (await fetch(`${base}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": stuALogin.token },
+    body: JSON.stringify({ roomCode, type: "mistake", text: "Private board fix from A" })
+  })).json();
+  assert.ok(pA.item && pA.item.id);
+
+  // Student A cannot spoof Student C's userId / studentId in POST body or query
+  assert.equal((await fetch(`${base}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": stuALogin.token },
+    body: JSON.stringify({ roomCode, studentId: stuCLogin.student.id, type: "doubt", text: "ID spoof" })
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/snapshot?room=${roomCode}&role=student&userId=${encodeURIComponent(stuCLogin.student.id)}`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  })).status, 403);
+
+  // Same-time reads using explicit per-user headers EVEN WITH a conflicting Cookie from User B
+  const snapA = await (await fetch(`${base}/api/snapshot?room=${roomCode}&role=student`, {
+    headers: {
+      "X-Student-Token": stuALogin.token,
+      "Cookie": `spot_student_token=${encodeURIComponent(stuBLogin.token)}`
+    }
+  })).json();
+  const snapC = await (await fetch(`${base}/api/snapshot?room=${roomCode}&role=student`, {
+    headers: {
+      "X-Student-Token": stuCLogin.token,
+      "Cookie": `spot_student_token=${encodeURIComponent(stuALogin.token)}`
+    }
+  })).json();
+  assert.ok(snapA.items.some((i) => i.id === pA.item.id), "Student A must see their own private alert");
+  assert.ok(!snapC.items.some((i) => i.id === pA.item.id), "Student C must NOT see Student A's private alert");
+
+  // 5. Faculty cross-account isolation & Admin/Cross-role protection
+  assert.equal((await fetch(`${base}/api/snapshot?room=${roomCode}&role=faculty`, {
+    headers: { "X-Faculty-Token": facOtherAuth.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/faculty/me?room=${roomCode}`, {
+    headers: { "X-Faculty-Token": facOtherAuth.token }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/faculty/logs?facultyId=${encodeURIComponent(facOtherAuth.faculty.id)}`, {
+    headers: { "X-Faculty-Token": facultyToken }
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/session/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facOtherAuth.token },
+    body: JSON.stringify({ roomCode, action: "reset_board" })
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/session/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Faculty-Token": facOtherAuth.token },
+    body: JSON.stringify({ action: "reset_board" })
+  })).status, 403);
+  const checkBoardIntact = await (await fetch(`${base}/api/snapshot?room=${roomCode}&role=student`, {
+    headers: { "X-Student-Token": stuALogin.token }
+  })).json();
+  assert.ok(checkBoardIntact.items.some((i) => i.id === pA.item.id), "Omitting roomCode must not reset another room's board");
+
+  const facOtherInfo = await (await fetch(`${base}/api/info`, {
+    headers: { "X-Faculty-Token": facOtherAuth.token }
+  })).json();
+  assert.ok(facOtherInfo.classes.some((c) => c.roomCode === "OT01"));
+  assert.ok(!facOtherInfo.classes.some((c) => c.roomCode === roomCode), "Faculty B must not see Faculty A's rooms in /api/info");
+
+  // Cross-role access blocked
+  assert.equal((await fetch(`${base}/api/admin/dashboard`, { headers: { "X-Student-Token": stuALogin.token } })).status, 403);
+  assert.equal((await fetch(`${base}/api/admin/dashboard`, { headers: { "X-Faculty-Token": facultyToken } })).status, 403);
+  assert.equal((await fetch(`${base}/api/faculty/me`, { headers: { "X-Student-Token": stuALogin.token } })).status, 401);
+  assert.equal((await fetch(`${base}/api/student/me`, { headers: { "X-Faculty-Token": facultyToken } })).status, 401);
+
+  // Scoped role logout (/api/auth/logout with role: "student") leaves Faculty & Admin sessions intact
+  const scopedOut = await fetch(`${base}/api/auth/logout`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Student-Token": stuALogin.token,
+      "X-Faculty-Token": facultyToken,
+      "X-Admin-Token": adminToken
+    },
+    body: JSON.stringify({ role: "student", studentToken: stuALogin.token })
+  });
+  assert.equal(scopedOut.status, 200);
+  assert.equal((await fetch(`${base}/api/student/me`, { headers: { "X-Student-Token": stuALogin.token } })).status, 401);
+  assert.equal((await fetch(`${base}/api/faculty/me`, { headers: { "X-Faculty-Token": facultyToken } })).status, 200);
+  assert.equal((await fetch(`${base}/api/admin/me`, { headers: { "X-Admin-Token": adminToken } })).status, 200);
+
+  // 6. Client isolation guards check
+  const appJsSrc = fs.readFileSync(path.join(spotDir, "public", "app.js"), "utf8");
+  const quizJsSrc = fs.readFileSync(path.join(spotDir, "public", "quiz.js"), "utf8");
+  assert.ok(appJsSrc.includes("spot_tab_session_v1") && appJsSrc.includes("hasActiveRoleAuth"), "app.js must isolate sessions per tab via sessionStorage and guard showScreen");
+  assert.ok(!appJsSrc.includes(": state.availableClasses"), "Faculty room selector must never fall back to all classes");
+  assert.ok(quizJsSrc.includes("spot_tab_session_v1") && quizJsSrc.includes("getQuizRoleHeaders"), "quiz.js must keep per-tab role/token isolation");
+});
+
+test("Session security: single-device invalidation, idle expiration, UA binding, HTML no-store, and refresh persistence", async () => {
+  const secAdmin = await (await fetch(`${base}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-AdminA" },
+    body: JSON.stringify({ username: "coordinator@college.edu", password: "collegePass123" })
+  })).json();
+  assert.ok(secAdmin.ok && /^[0-9a-f]{64}$/i.test(secAdmin.token));
+  adminToken = secAdmin.token;
+
+  // Create distinct student users S1 and S2 + faculty user F1
+  const secFacRes = await (await fetch(`${base}/api/admin/faculties`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotClient-AdminA" },
+    body: JSON.stringify({
+      name: "Dr. Session Sec",
+      department: "CSE",
+      username: "fac.sec@college.edu",
+      password: "FacultySec123"
+    })
+  })).json();
+  assert.ok(secFacRes.ok && secFacRes.faculty);
+
+  const s1Create = await (await fetch(`${base}/api/admin/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotClient-AdminA" },
+    body: JSON.stringify({
+      rollNo: "24SEC001",
+      name: "Sec Student One",
+      username: "sec.stu1@college.edu",
+      password: "StudentSec123"
+    })
+  })).json();
+  const s2Create = await (await fetch(`${base}/api/admin/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotClient-AdminA" },
+    body: JSON.stringify({
+      rollNo: "24SEC002",
+      name: "Sec Student Two",
+      username: "sec.stu2@college.edu",
+      password: "StudentSec123"
+    })
+  })).json();
+  assert.ok(s1Create.ok && s2Create.ok);
+
+  // 1. Distinct concurrent sessions & refresh (/me) persistence
+  const s1Login1 = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-StudentOneA" },
+    body: JSON.stringify({ username: "sec.stu1@college.edu", password: "StudentSec123" })
+  })).json();
+  const s2Login = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-StudentTwo" },
+    body: JSON.stringify({ username: "sec.stu2@college.edu", password: "StudentSec123" })
+  })).json();
+  const f1Login1 = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-FacA" },
+    body: JSON.stringify({ username: "fac.sec@college.edu", password: "FacultySec123" })
+  })).json();
+  assert.ok(s1Login1.ok && s2Login.ok && f1Login1.ok);
+  assert.notEqual(s1Login1.token, s2Login.token);
+  assert.notEqual(s1Login1.token, f1Login1.token);
+
+  // Page refresh validation returns own identity only
+  const s1Refresh = await (await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s1Login1.token, "User-Agent": "SpotClient-StudentOneA" }
+  })).json();
+  const s2Refresh = await (await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s2Login.token, "User-Agent": "SpotClient-StudentTwo" }
+  })).json();
+  assert.equal(s1Refresh.student.rollNo, "24SEC001");
+  assert.equal(s2Refresh.student.rollNo, "24SEC002");
+
+  // 2. Token manipulation & User-Agent binding protection
+  const tamperedToken = s1Login1.token.slice(0, -1) + (s1Login1.token.endsWith("a") ? "b" : "a");
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": tamperedToken, "User-Agent": "SpotClient-StudentOneA" }
+  })).status, 401);
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": "short-bad-token", "User-Agent": "SpotClient-StudentOneA" }
+  })).status, 401);
+  // Token stolen / replayed from a different client User-Agent is blocked
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s1Login1.token, "User-Agent": "Attacker-Browser/9.9" }
+  })).status, 401);
+  // Original client still valid
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s1Login1.token, "User-Agent": "SpotClient-StudentOneA" }
+  })).status, 200);
+
+  // 3. Single-device login invalidates prior token of the SAME user without affecting other users
+  const s1Login2 = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-StudentOneB" },
+    body: JSON.stringify({ username: "sec.stu1@college.edu", password: "StudentSec123" })
+  })).json();
+  assert.ok(s1Login2.ok && s1Login2.token && s1Login2.token !== s1Login1.token);
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s1Login1.token, "User-Agent": "SpotClient-StudentOneA" }
+  })).status, 401, "Old S1 token must be invalidated after new S1 login");
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s1Login2.token, "User-Agent": "SpotClient-StudentOneB" }
+  })).status, 200);
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s2Login.token, "User-Agent": "SpotClient-StudentTwo" }
+  })).status, 200, "S2 active session must remain unaffected by S1 re-login");
+
+  const f1Login2 = await (await fetch(`${base}/api/faculty/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-FacB" },
+    body: JSON.stringify({ username: "fac.sec@college.edu", password: "FacultySec123" })
+  })).json();
+  assert.ok(f1Login2.ok);
+  assert.equal((await fetch(`${base}/api/faculty/me`, {
+    headers: { "X-Faculty-Token": f1Login1.token, "User-Agent": "SpotClient-FacA" }
+  })).status, 401, "Old Faculty token must be invalidated on new login");
+
+  const secAdmin2 = await (await fetch(`${base}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotClient-AdminB" },
+    body: JSON.stringify({ username: "coordinator@college.edu", password: "collegePass123" })
+  })).json();
+  assert.ok(secAdmin2.ok);
+  assert.equal((await fetch(`${base}/api/admin/me`, {
+    headers: { "X-Admin-Token": adminToken, "User-Agent": "SpotClient-AdminA" }
+  })).status, 401, "Old Admin token must be invalidated on new login");
+  adminToken = secAdmin2.token;
+
+  // 4. Username update revokes active student/faculty sessions
+  const updStuUser = await fetch(`${base}/api/admin/students/${s1Create.student.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotClient-AdminB" },
+    body: JSON.stringify({ username: "sec.stu1.renamed@college.edu" })
+  });
+  assert.equal(updStuUser.status, 200);
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s1Login2.token, "User-Agent": "SpotClient-StudentOneB" }
+  })).status, 401, "Username change must invalidate active student session");
+
+  // 5. Logout revokes session & clears cookie header
+  const logoutRes = await fetch(`${base}/api/student/logout`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": s2Login.token, "User-Agent": "SpotClient-StudentTwo" },
+    body: JSON.stringify({})
+  });
+  assert.equal(logoutRes.status, 200);
+  const setCookieHeader = logoutRes.headers.get("set-cookie") || "";
+  assert.ok(setCookieHeader.includes("Max-Age=0") && setCookieHeader.includes("HttpOnly"));
+  assert.equal((await fetch(`${base}/api/student/me`, {
+    headers: { "X-Student-Token": s2Login.token, "User-Agent": "SpotClient-StudentTwo" }
+  })).status, 401);
+
+  // 6. Idle session timeout expiration
+  const prevIdleEnv = process.env.SESSION_IDLE_MS;
+  process.env.SESSION_IDLE_MS = "100";
+  try {
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await fetch(`${base}/api/faculty/me`, {
+      headers: { "X-Faculty-Token": f1Login2.token, "User-Agent": "SpotClient-FacB" }
+    })).status, 401, "Idle-expired faculty token must be rejected");
+    assert.equal((await fetch(`${base}/api/admin/me`, {
+      headers: { "X-Admin-Token": adminToken, "User-Agent": "SpotClient-AdminB" }
+    })).status, 401, "Idle-expired admin token must be rejected");
+  } finally {
+    if (prevIdleEnv === undefined) delete process.env.SESSION_IDLE_MS;
+    else process.env.SESSION_IDLE_MS = prevIdleEnv;
+  }
+
+  // 7. HTML responses carry strict no-store cache headers & client history/expiry guards exist
+  const indexRes = await fetch(`${base}/`, { headers: { "If-None-Match": '"anything"' } });
+  assert.equal(indexRes.status, 200, "HTML pages must never return 304 from stale ETag cache");
+  const cc = (indexRes.headers.get("cache-control") || "").toLowerCase();
+  assert.ok(cc.includes("no-store") && cc.includes("no-cache") && cc.includes("must-revalidate") && cc.includes("private"));
+  assert.equal((indexRes.headers.get("pragma") || "").toLowerCase(), "no-cache");
+
+  const appJsSrc = fs.readFileSync(path.join(spotDir, "public", "app.js"), "utf8");
+  const quizJsSrc = fs.readFileSync(path.join(spotDir, "public", "quiz.js"), "utf8");
+  assert.ok(appJsSrc.includes("handleSessionExpired") && appJsSrc.includes("pageshow") && appJsSrc.includes("popstate"));
+  assert.ok(quizJsSrc.includes("handleQuizSessionExpired") && quizJsSrc.includes("pageshow") && quizJsSrc.includes("popstate"));
+});
+
+test("Cybersecurity audit: CSRF Origin guard, Host spoofing defense, SameSite=Strict, CSP, and brute-force lockout", async () => {
+  // 1. Fresh admin login issues SameSite=Strict HttpOnly cookie & CSRF rejects cross-origin mutations
+  const loginRes = await fetch(`${base}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotAudit-Client" },
+    body: JSON.stringify({ username: "coordinator@college.edu", password: "collegePass123" })
+  });
+  assert.equal(loginRes.status, 200);
+  const sc = loginRes.headers.get("set-cookie") || "";
+  assert.ok(sc.includes("HttpOnly") && sc.includes("SameSite=Strict"), "Auth cookie must use HttpOnly and SameSite=Strict");
+  const loginData = await loginRes.json();
+  adminToken = loginData.token;
+
+  const csrfCrossOrigin = await fetch(`${base}/api/admin/departments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Origin": "https://evil-attacker.example",
+      "X-Admin-Token": adminToken,
+      "User-Agent": "SpotAudit-Client"
+    },
+    body: JSON.stringify({ name: "CSRF Dept" })
+  });
+  assert.equal(csrfCrossOrigin.status, 403, "Cross-origin POST must be blocked by CSRF guard");
+
+  const csrfNullOrigin = await fetch(`${base}/api/admin/departments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Origin": "null",
+      "X-Admin-Token": adminToken,
+      "User-Agent": "SpotAudit-Client"
+    },
+    body: JSON.stringify({ name: "Null Origin Dept" })
+  });
+  assert.equal(csrfNullOrigin.status, 403, "Origin: null POST must be blocked by CSRF guard");
+
+  const cookieOnlyNoOrigin = await fetch(`${base}/api/admin/departments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Cookie": `spot_admin_token=${adminToken}`,
+      "User-Agent": "SpotAudit-Client"
+    },
+    body: JSON.stringify({ name: "Cookie No Origin" })
+  });
+  assert.equal(cookieOnlyNoOrigin.status, 403, "Cookie-only state change without Origin or explicit token header must be blocked");
+
+  // 2. Host header / X-Forwarded-Host spoofing does not poison primaryUrl
+  const infoSpoof = await (await fetch(`${base}/api/info`, {
+    headers: { "X-Forwarded-Host": "evil.attacker.com", "X-Forwarded-Proto": "https" }
+  })).json();
+  assert.ok(!String(infoSpoof.primaryUrl).includes("evil.attacker.com"), "Untrusted X-Forwarded-Host must be ignored");
+
+  // 3. CSP headers & zero inline onsubmit handlers in HTML/JS
+  const indexHtml = fs.readFileSync(path.join(spotDir, "public", "index.html"), "utf8");
+  const quizHtml = fs.readFileSync(path.join(spotDir, "public", "quiz.html"), "utf8");
+  const appJs = fs.readFileSync(path.join(spotDir, "public", "app.js"), "utf8");
+  assert.ok(indexHtml.includes('http-equiv="Content-Security-Policy"') && indexHtml.includes("script-src 'self'"));
+  assert.ok(quizHtml.includes('http-equiv="Content-Security-Policy"') && quizHtml.includes("script-src 'self'"));
+  assert.ok(!/onsubmit\s*=/i.test(indexHtml) && !/onsubmit\s*=/i.test(appJs), "No inline onsubmit handlers allowed under CSP");
+
+  // 4. Progressive brute-force lockout after 8 failed login attempts on an account
+  for (let i = 0; i < 8; i++) {
+    const r = await fetch(`${base}/api/student/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "bruteforce.target@college.edu", password: "WrongPassword1" })
+    });
+    assert.equal(r.status, 401);
+  }
+  const locked = await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "bruteforce.target@college.edu", password: "WrongPassword1" })
+  });
+  assert.equal(locked.status, 429, "Account/IP must be locked out (429) after repeated failed login attempts");
+});
+
+test("CSV passwords, Admin student password change, and bidirectional Campus Mail (All / Group / Selected / Student->Admin)", async () => {
+  const admLogin = await (await fetch(`${base}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({ username: "coordinator@college.edu", password: "collegePass123" })
+  })).json();
+  assert.ok(admLogin.ok && admLogin.token);
+  adminToken = admLogin.token;
+
+  // Create Department + Section + 2 Students (one in Dept/Sem1, one outside)
+  const deptRes = await (await fetch(`${base}/api/admin/departments`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({ name: "Mail Dept ECE", code: "MECE" })
+  })).json();
+  const deptId = deptRes.department.id;
+
+  const secRes = await (await fetch(`${base}/api/admin/sections`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({ departmentId: deptId, name: "ECE-A", year: "2nd Year", semester: "1" })
+  })).json();
+  const secId = secRes.section.id;
+
+  const stu1Create = await (await fetch(`${base}/api/admin/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({
+      rollNo: "24MAIL01",
+      name: "Mail Student One",
+      username: "mail.stu1@college.edu",
+      password: "InitialPass123",
+      departmentId: deptId,
+      sectionId: secId
+    })
+  })).json();
+  const stu2Create = await (await fetch(`${base}/api/admin/students`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({
+      rollNo: "24MAIL02",
+      name: "Mail Student Two",
+      username: "mail.stu2@college.edu",
+      password: "InitialPass123"
+    })
+  })).json();
+  assert.ok(stu1Create.ok && stu2Create.ok);
+
+  // 1. Admin directly changes Student 1's password
+  const chgPassRes = await (await fetch(`${base}/api/admin/students/${encodeURIComponent(stu1Create.student.id)}/reset-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({ newPassword: "ChangedPass999" })
+  })).json();
+  assert.ok(chgPassRes.ok);
+
+  assert.equal((await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Stu1" },
+    body: JSON.stringify({ username: "mail.stu1@college.edu", password: "InitialPass123" })
+  })).status, 401);
+
+  const stu1Login = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Stu1" },
+    body: JSON.stringify({ username: "mail.stu1@college.edu", password: "ChangedPass999" })
+  })).json();
+  const stu2Login = await (await fetch(`${base}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Stu2" },
+    body: JSON.stringify({ username: "mail.stu2@college.edu", password: "InitialPass123" })
+  })).json();
+  assert.ok(stu1Login.ok && stu2Login.ok);
+
+  // 2. Admin mails ALL students
+  const mailAll = await (await fetch(`${base}/api/admin/mail`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({ scope: "all", subject: "Campus Notice All", body: "Orientation tomorrow at 9 AM." })
+  })).json();
+  assert.ok(mailAll.ok && mailAll.recipientCount >= 2);
+
+  // 3. Admin mails filtered GROUP (ECE-A / Semester 1) -> only Student 1 receives it
+  const mailGroup = await (await fetch(`${base}/api/admin/mail`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({
+      scope: "group",
+      departmentId: deptId,
+      semester: "1",
+      subject: "ECE Sem 1 Lab Schedule",
+      body: "Bring lab manual to Room 204."
+    })
+  })).json();
+  assert.ok(mailGroup.ok && mailGroup.recipientCount === 1);
+
+  // 4. Admin mails SELECTED student (Student 2 only) -> Student 1 must NOT see it
+  const mailSel = await (await fetch(`${base}/api/admin/mail`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: JSON.stringify({
+      scope: "selected",
+      studentIds: [stu2Create.student.id],
+      subject: "Private Notice for Student Two",
+      body: "Please meet advisor at 3 PM."
+    })
+  })).json();
+  assert.ok(mailSel.ok && mailSel.recipientCount === 1);
+
+  const stu1Inbox = await (await fetch(`${base}/api/student/mail`, {
+    headers: { "X-Student-Token": stu1Login.token, "User-Agent": "SpotMailTest-Stu1" }
+  })).json();
+  const stu2Inbox = await (await fetch(`${base}/api/student/mail`, {
+    headers: { "X-Student-Token": stu2Login.token, "User-Agent": "SpotMailTest-Stu2" }
+  })).json();
+
+  assert.ok(stu1Inbox.inbox.some((m) => m.subject === "Campus Notice All"));
+  assert.ok(stu1Inbox.inbox.some((m) => m.subject === "ECE Sem 1 Lab Schedule"));
+  assert.ok(!stu1Inbox.inbox.some((m) => m.subject === "Private Notice for Student Two"), "Student 1 must NOT see Student 2's private mail");
+
+  assert.ok(stu2Inbox.inbox.some((m) => m.subject === "Campus Notice All"));
+  assert.ok(!stu2Inbox.inbox.some((m) => m.subject === "ECE Sem 1 Lab Schedule"), "Student 2 must NOT see ECE group mail");
+  assert.ok(stu2Inbox.inbox.some((m) => m.subject === "Private Notice for Student Two"));
+
+  // Student 1 cannot mark Student 2's private mail as read (404)
+  assert.equal((await fetch(`${base}/api/student/mail/${encodeURIComponent(mailSel.mail.id)}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": stu1Login.token, "User-Agent": "SpotMailTest-Stu1" },
+    body: "{}"
+  })).status, 404);
+
+  // 5. Student 1 sends mail to Admin -> Admin sees it, marks read, Student 2 cannot see Student 1's sent mail
+  const stuToAdm = await (await fetch(`${base}/api/student/mail`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Student-Token": stu1Login.token, "User-Agent": "SpotMailTest-Stu1" },
+    body: JSON.stringify({ subject: "Lab Leave Request", body: "Requesting leave for hackathon on Friday." })
+  })).json();
+  assert.ok(stuToAdm.ok && stuToAdm.mail.id);
+
+  const admMailList = await (await fetch(`${base}/api/admin/mail`, {
+    headers: { "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" }
+  })).json();
+  const receivedFromStu1 = admMailList.inbox.find((m) => m.id === stuToAdm.mail.id);
+  assert.ok(receivedFromStu1 && receivedFromStu1.unread === true && receivedFromStu1.senderRollNo === "24MAIL01");
+
+  const markAdmRead = await (await fetch(`${base}/api/admin/mail/${encodeURIComponent(stuToAdm.mail.id)}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    body: "{}"
+  })).json();
+  assert.ok(markAdmRead.ok && markAdmRead.mailData.inbox.find((m) => m.id === stuToAdm.mail.id).unread === false);
+
+  const stu2CheckSent = await (await fetch(`${base}/api/student/mail`, {
+    headers: { "X-Student-Token": stu2Login.token, "User-Agent": "SpotMailTest-Stu2" }
+  })).json();
+  assert.ok(!stu2CheckSent.sent.some((m) => m.id === stuToAdm.mail.id), "Student 2 must NOT see Student 1's sent mail");
 });

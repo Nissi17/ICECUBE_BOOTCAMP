@@ -4,6 +4,8 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
 const zlib = require("zlib");
+const { spawn } = require("child_process");
+const supabase = require("./database");
 
 // Load .env locally without requiring external dotenv packages
 (function loadLocalEnv() {
@@ -29,7 +31,6 @@ const zlib = require("zlib");
 })();
 
 const PORT = Number(process.env.PORT) || 3000;
-const ENV_FACULTY_CODE = (process.env.FACULTY_CODE || "").trim();
 const PUBLIC_DIR = path.join(__dirname, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
@@ -39,6 +40,85 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024; // ~5MB file after base64 overhead
 const POST_COOLDOWN_MS = 3500;
 const HEARTBEAT_MS = 20000;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_SESSION_IDLE_MS = 2 * 60 * 60 * 1000;
+const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
+
+function getSessionIdleMs() {
+  const override = Number(process.env.SESSION_IDLE_MS);
+  return Number.isFinite(override) && override > 0 ? override : DEFAULT_SESSION_IDLE_MS;
+}
+
+function isSingleDeviceLoginEnabled() {
+  return process.env.SINGLE_DEVICE_LOGIN !== "0";
+}
+
+function isValidTokenFormat(token) {
+  return typeof token === "string" && /^[0-9a-f]{64}$/i.test(token);
+}
+
+function getUaFingerprint(req) {
+  const ua = req && req.headers && req.headers["user-agent"] ? String(req.headers["user-agent"]).trim() : "";
+  return ua ? hashToken(ua.slice(0, 300)) : "";
+}
+
+function isSessionExpired(meta, now = Date.now()) {
+  if (!meta) return true;
+  if (meta.expiresAt <= now) return true;
+  if (meta.lastActivityAt && now - meta.lastActivityAt > getSessionIdleMs()) return true;
+  return false;
+}
+
+function isSessionUaMismatch(meta, req) {
+  if (!meta || !meta.uaHash) return false;
+  return meta.uaHash !== getUaFingerprint(req);
+}
+
+function touchSessionActivity(meta, now = Date.now()) {
+  if (!meta) return;
+  if (!meta.lastActivityAt || now - meta.lastActivityAt > 15000) {
+    meta.lastActivityAt = now;
+    scheduleSaveDb();
+  }
+}
+
+function purgeExpiredSessions(now = Date.now()) {
+  let removed = false;
+  for (const [tHash, meta] of adminTokens.entries()) {
+    if (!meta || isSessionExpired(meta, now) || (!meta.expiresAt && meta.createdAt && now - meta.createdAt > SESSION_TTL_MS)) {
+      adminTokens.delete(tHash);
+      removed = true;
+    }
+  }
+  for (const [tHash, meta] of studentTokens.entries()) {
+    if (!meta || isSessionExpired(meta, now)) {
+      studentTokens.delete(tHash);
+      removed = true;
+    }
+  }
+  for (const [tHash, meta] of facultyTokens.entries()) {
+    if (!meta || isSessionExpired(meta, now)) {
+      facultyTokens.delete(tHash);
+      closeFacultyLogsByTokenHash(tHash, (meta && meta.expiresAt) || now);
+      removed = true;
+    }
+  }
+  for (const room of rooms.values()) {
+    for (const [tHash, meta] of room.facultyTokens.entries()) {
+      if (!meta || isSessionExpired(meta, now)) {
+        room.facultyTokens.delete(tHash);
+        closeFacultyLogsByTokenHash(tHash, (meta && meta.expiresAt) || now);
+        removed = true;
+      }
+    }
+  }
+  if (removed) scheduleSaveDb();
+  return removed;
+}
+
+const COOKIE_ADMIN = "spot_admin_token";
+const COOKIE_FACULTY = "spot_faculty_token";
+const COOKIE_STUDENT = "spot_student_token";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -59,22 +139,170 @@ function randomRoomCode() {
   return code;
 }
 
-function defaultFacultyCode() {
-  return ENV_FACULTY_CODE || String(crypto.randomInt(1000, 10000));
-}
-
 function hashPassword(password, salt) {
+  if (typeof password !== "string" || password.length === 0 || password.length > 128) {
+    throw new Error("Invalid password length.");
+  }
   const useSalt = salt || crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(String(password), useSalt, 64).toString("hex");
+  const derived = crypto.scryptSync(password, useSalt, 64, SCRYPT_OPTS).toString("hex");
   return { salt: useSalt, hash: derived };
 }
 
 function verifyPassword(password, salt, expectedHash) {
-  if (!salt || !expectedHash) return false;
-  const derived = crypto.scryptSync(String(password), salt, 64);
+  if (
+    typeof password !== "string" ||
+    password.length === 0 ||
+    password.length > 128 ||
+    typeof salt !== "string" ||
+    !/^[0-9a-f]{32,128}$/i.test(salt) ||
+    typeof expectedHash !== "string" ||
+    !/^[0-9a-f]{128}$/i.test(expectedHash)
+  ) {
+    return false;
+  }
+  const derived = crypto.scryptSync(password, salt, 64, SCRYPT_OPTS);
   const expected = Buffer.from(expectedHash, "hex");
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
+}
+
+const DUMMY_SALT = crypto.randomBytes(16).toString("hex");
+const DUMMY_HASH = crypto.scryptSync("DummyPassword!123", DUMMY_SALT, 64, SCRYPT_OPTS).toString("hex");
+
+function hashToken(token) {
+  return crypto.createHash("sha256").update(String(token || "")).digest("hex");
+}
+
+function timingSafeEqualStr(a, b) {
+  const ha = crypto.createHash("sha256").update(String(a || "")).digest();
+  const hb = crypto.createHash("sha256").update(String(b || "")).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function requireString(val) {
+  return typeof val === "string" ? val : null;
+}
+
+function normalizeUsername(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.length < 3 || trimmed.length > 64 || /\s/.test(trimmed)) return null;
+  if (trimmed.includes("@")) {
+    return /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(trimmed) ? trimmed : null;
+  }
+  return /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/.test(trimmed) ? trimmed : null;
+}
+
+function validatePassword(raw) {
+  if (typeof raw !== "string") return "Password must be a string.";
+  if (raw.length > 128) return "Password must be 128 characters or fewer.";
+  if (raw.trim().length < 8) return "Password must be at least 8 non-blank characters.";
+  if (!/[a-zA-Z]/.test(raw) || !/[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?`~]/.test(raw)) {
+    return "Password must include at least one letter and one number or symbol.";
+  }
+  return null;
+}
+
+function validateName(raw, minLen = 2, maxLen = 60) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < minLen || trimmed.length > maxLen) return null;
+  return trimmed;
+}
+
+function isUsernameTaken(username, excludeId = null) {
+  const target = String(username || "").trim().toLowerCase();
+  if (!target) return false;
+  return (
+    db.admins.some((a) => a.id !== excludeId && String(a.username || "").trim().toLowerCase() === target) ||
+    db.faculties.some((f) => f.id !== excludeId && String(f.username || "").trim().toLowerCase() === target) ||
+    db.students.some((s) => s.id !== excludeId && String(s.username || "").trim().toLowerCase() === target)
+  );
+}
+
+function parseCookies(req) {
+  const header = req.headers.cookie;
+  const out = {};
+  if (typeof header !== "string" || !header) return out;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch (_) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function appendSetCookie(res, cookieStr) {
+  const prev = res.getHeader("Set-Cookie");
+  if (!prev) {
+    res.setHeader("Set-Cookie", [cookieStr]);
+  } else if (Array.isArray(prev)) {
+    res.setHeader("Set-Cookie", [...prev, cookieStr]);
+  } else {
+    res.setHeader("Set-Cookie", [String(prev), cookieStr]);
+  }
+}
+
+function isSecureRequest(req) {
+  return Boolean(
+    req.socket?.encrypted ||
+    (process.env.TRUST_PROXY === "1" && String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https")
+  );
+}
+
+function setAuthCookie(res, req, cookieName, token, maxAgeSec = Math.floor(SESSION_TTL_MS / 1000)) {
+  const parts = [
+    `${cookieName}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${maxAgeSec}`
+  ];
+  if (isSecureRequest(req)) parts.push("Secure");
+  appendSetCookie(res, parts.join("; "));
+}
+
+function clearAuthCookie(res, req, cookieName) {
+  const parts = [
+    `${cookieName}=`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    "Max-Age=0"
+  ];
+  if (isSecureRequest(req)) parts.push("Secure");
+  appendSetCookie(res, parts.join("; "));
+}
+
+function extractToken(req, headerName, cookieName, bodyToken) {
+  const hdr = req.headers[headerName];
+  if (typeof hdr === "string" && hdr.trim()) return hdr.trim();
+  const authHdr = req.headers.authorization;
+  if (typeof authHdr === "string" && /^Bearer\s+/i.test(authHdr)) {
+    const t = authHdr.replace(/^Bearer\s+/i, "").trim();
+    if (t) return t;
+  }
+  if (typeof bodyToken === "string" && bodyToken.trim()) return bodyToken.trim();
+  const cookies = parseCookies(req);
+  if (typeof cookies[cookieName] === "string" && cookies[cookieName].trim()) {
+    return cookies[cookieName].trim();
+  }
+  return "";
+}
+
+function hasExplicitToken(req, headerName, bodyToken) {
+  const hdr = req.headers[headerName];
+  if (typeof hdr === "string" && hdr.trim()) return true;
+  const authHdr = req.headers.authorization;
+  if (typeof authHdr === "string" && /^Bearer\s+\S+/i.test(authHdr)) return true;
+  if (typeof bodyToken === "string" && bodyToken.trim()) return true;
+  return false;
 }
 
 function getLocalUrls(port) {
@@ -106,15 +334,61 @@ function isLocalRequest(req) {
   return remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
 }
 
+function isTrustedHostHeader(rawHost) {
+  return typeof rawHost === "string" && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost.trim());
+}
+
 function getRequestOrigin(req) {
-  const proto = String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || `localhost:${PORT}`).split(",")[0].trim();
+  const trustProxy = process.env.TRUST_PROXY === "1";
+  const rawProto = trustProxy ? String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim().toLowerCase() : (req.socket?.encrypted ? "https" : "http");
+  const proto = rawProto === "https" ? "https" : "http";
+  const rawHost = trustProxy && req.headers["x-forwarded-host"]
+    ? String(req.headers["x-forwarded-host"]).split(",")[0].trim()
+    : String(req.headers.host || `localhost:${PORT}`).split(",")[0].trim();
+  const host = isTrustedHostHeader(rawHost) ? rawHost : `localhost:${PORT}`;
   const isLoopbackHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
   if (isLocalRequest(req) && isLoopbackHost) {
     const lan = getLocalUrls(PORT);
     if (lan.length > 0) return lan[0];
   }
   return `${proto}://${host}`;
+}
+
+function isSameOriginUrl(urlStr, expectedHost) {
+  if (typeof urlStr !== "string" || !urlStr || urlStr === "null") return false;
+  try {
+    const u = new URL(urlStr);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.host.toLowerCase() === expectedHost.toLowerCase();
+  } catch (_) {
+    return false;
+  }
+}
+
+function checkCsrfGuard(req) {
+  const method = String(req.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+  const hostHeader = String(req.headers.host || "").trim();
+  const safeHost = isTrustedHostHeader(hostHeader) ? hostHeader : `localhost:${PORT}`;
+  const origin = req.headers.origin;
+  const referer = req.headers.referer;
+  if (origin !== undefined) {
+    if (!isSameOriginUrl(String(origin), safeHost)) return false;
+  } else if (referer !== undefined) {
+    if (!isSameOriginUrl(String(referer), safeHost)) return false;
+  } else {
+    // If authenticating solely via ambient cookies on a state-changing endpoint without explicit headers, require Origin/Referer
+    const cookies = parseCookies(req);
+    const hasCookieAuth = Boolean(cookies[COOKIE_ADMIN] || cookies[COOKIE_FACULTY] || cookies[COOKIE_STUDENT]);
+    const hasExplicitAuth = Boolean(
+      req.headers["x-admin-token"] ||
+      req.headers["x-faculty-token"] ||
+      req.headers["x-student-token"] ||
+      req.headers.authorization ||
+      req.headers["x-requested-with"]
+    );
+    if (hasCookieAuth && !hasExplicitAuth) return false;
+  }
+  return true;
 }
 
 function normalizeRollNo(raw) {
@@ -136,21 +410,55 @@ function loadDb() {
     if (fs.existsSync(DB_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
       return {
-        admins: Array.isArray(parsed.admins) ? parsed.admins : [],
-        faculties: Array.isArray(parsed.faculties) ? parsed.faculties : [],
+        admins: Array.isArray(parsed.admins)
+          ? parsed.admins.map((a) => ({
+              ...a,
+              role: "admin",
+              collegeName: a.collegeName === "App Creator" ? "College Campus" : (a.collegeName || "College Campus")
+            }))
+          : [],
+        departments: Array.isArray(parsed.departments) ? parsed.departments : [],
+        sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+        faculties: Array.isArray(parsed.faculties)
+          ? parsed.faculties.map(({ code: _legacyCode, ...rest }) => rest)
+          : [],
         students: Array.isArray(parsed.students) ? parsed.students : [],
-        classes: Array.isArray(parsed.classes) ? parsed.classes : [],
+        classes: Array.isArray(parsed.classes)
+          ? parsed.classes.map(({ facultyCode: _legacyFacCode, ...rest }) => rest)
+          : [],
         defaultRoomCode: typeof parsed.defaultRoomCode === "string" ? parsed.defaultRoomCode : "",
         adminSessions: Array.isArray(parsed.adminSessions) ? parsed.adminSessions : [],
+        studentSessions: Array.isArray(parsed.studentSessions) ? parsed.studentSessions : [],
+        facultySessions: Array.isArray(parsed.facultySessions) ? parsed.facultySessions : [],
+        facultyLogs: Array.isArray(parsed.facultyLogs) ? parsed.facultyLogs : [],
+        passwordResetRequests: Array.isArray(parsed.passwordResetRequests) ? parsed.passwordResetRequests : [],
+        mails: Array.isArray(parsed.mails) ? parsed.mails : [],
         roomsState: parsed.roomsState && typeof parsed.roomsState === "object" ? parsed.roomsState : {}
       };
     }
   } catch (_) {}
-  return { admins: [], faculties: [], students: [], classes: [], defaultRoomCode: "", adminSessions: [], roomsState: {} };
+  return {
+    admins: [],
+    departments: [],
+    sections: [],
+    faculties: [],
+    students: [],
+    classes: [],
+    defaultRoomCode: "",
+    adminSessions: [],
+    studentSessions: [],
+    facultySessions: [],
+    facultyLogs: [],
+    passwordResetRequests: [],
+    mails: [],
+    roomsState: {}
+  };
 }
 
 const db = loadDb();
-const adminTokens = new Map(); // token -> { adminId, username, name, role, collegeName, createdAt }
+const adminTokens = new Map(); // tokenHash -> { adminId, username, name, role, collegeName, createdAt, expiresAt }
+const studentTokens = new Map(); // tokenHash -> { studentId, rollNo, username, name, createdAt, expiresAt }
+const facultyTokens = new Map(); // tokenHash -> { facultyId, username, name, activeRoomCode, createdAt, expiresAt }
 const rooms = new Map();
 let saveTimer = null;
 
@@ -200,12 +508,16 @@ function hydrateQuizFromDisk(raw) {
 }
 
 function serializeRoomForDisk(room) {
+  const now = Date.now();
+  const validFacTokens = Array.from(room.facultyTokens.entries())
+    .filter(([, meta]) => meta && (!meta.expiresAt || meta.expiresAt > now))
+    .slice(-40);
   return {
     roomCode: room.roomCode,
     className: room.className,
+    facultyId: room.facultyId || null,
     facultyName: room.facultyName || "",
-    facultyPin: room.facultyPin,
-    facultyTokens: Array.from(room.facultyTokens).slice(-40),
+    facultyTokens: validFacTokens,
     blockedRolls: Array.from(room.blockedRolls),
     pausedMistakes: Boolean(room.pausedMistakes),
     pausedDoubts: Boolean(room.pausedDoubts),
@@ -222,13 +534,28 @@ function serializeRoomForDisk(room) {
   };
 }
 
-function createRoomState(code, pin, className, facultyName, saved = null) {
+function hydrateFacultyTokenMap(rawTokens) {
+  const map = new Map();
+  if (!Array.isArray(rawTokens)) return map;
+  const now = Date.now();
+  for (const entry of rawTokens) {
+    if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object") {
+      const [tokenHash, meta] = entry;
+      if (!meta.expiresAt || meta.expiresAt > now) {
+        map.set(tokenHash, meta);
+      }
+    }
+  }
+  return map;
+}
+
+function createRoomState(code, facultyId, className, facultyName, saved = null) {
   const room = {
     roomCode: code,
     className: (saved && saved.className) || className || `Class ${code}`,
+    facultyId: (saved && saved.facultyId) || facultyId || null,
     facultyName: (saved && saved.facultyName) || facultyName || "",
-    facultyPin: pin || (saved && saved.facultyPin) || defaultFacultyCode(),
-    facultyTokens: new Set(Array.isArray(saved?.facultyTokens) ? saved.facultyTokens : []),
+    facultyTokens: hydrateFacultyTokenMap(saved?.facultyTokens),
     blockedRolls: new Set(Array.isArray(saved?.blockedRolls) ? saved.blockedRolls : []),
     pausedMistakes: Boolean(saved?.pausedMistakes),
     pausedDoubts: Boolean(saved?.pausedDoubts),
@@ -257,31 +584,44 @@ function saveDb() {
     saveTimer = null;
   }
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     const now = Date.now();
-    const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
+    purgeExpiredSessions(now);
     const validAdminSessions = Array.from(adminTokens.entries())
-      .filter(([, meta]) => !meta.createdAt || now - meta.createdAt <= maxAgeMs)
+      .filter(([, meta]) => meta && !isSessionExpired(meta, now) && (meta.expiresAt || !meta.createdAt || now - meta.createdAt <= SESSION_TTL_MS))
       .slice(-80);
+    const validStudentSessions = Array.from(studentTokens.entries())
+      .filter(([, meta]) => meta && !isSessionExpired(meta, now))
+      .slice(-400);
+    const validFacultySessions = Array.from(facultyTokens.entries())
+      .filter(([, meta]) => meta && !isSessionExpired(meta, now))
+      .slice(-200);
     const roomsState = {};
     for (const [code, room] of rooms.entries()) {
       roomsState[code] = serializeRoomForDisk(room);
     }
     const payload = {
       admins: db.admins,
-      faculties: db.faculties,
+      departments: db.departments,
+      sections: db.sections,
+      faculties: db.faculties.map(({ code: _c, ...f }) => f),
       students: db.students,
-      classes: db.classes,
+      classes: db.classes.map(({ facultyCode: _fc, ...c }) => c),
       defaultRoomCode,
       adminSessions: validAdminSessions,
+      studentSessions: validStudentSessions,
+      facultySessions: validFacultySessions,
+      facultyLogs: db.facultyLogs.slice(-500),
+      passwordResetRequests: db.passwordResetRequests.slice(-200),
+      mails: (Array.isArray(db.mails) ? db.mails : []).slice(0, 500),
       roomsState
     };
     const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
     try {
       fs.renameSync(tmpPath, DB_PATH);
     } catch (_) {
-      fs.writeFileSync(DB_PATH, JSON.stringify(payload, null, 2), "utf8");
+      fs.writeFileSync(DB_PATH, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
       try { fs.unlinkSync(tmpPath); } catch (_e) {}
     }
   } catch (_) {}
@@ -296,22 +636,42 @@ function scheduleSaveDb() {
   if (saveTimer.unref) saveTimer.unref();
 }
 
-for (const [token, meta] of db.adminSessions) {
-  if (token && meta) adminTokens.set(token, meta);
+for (const [tokenKey, meta] of db.adminSessions) {
+  if (tokenKey && meta && !isSessionExpired(meta) && (meta.expiresAt || !meta.createdAt || Date.now() - meta.createdAt <= SESSION_TTL_MS)) {
+    // Only restore SHA-256 hashed session entries (64 hex chars); ignore any legacy raw tokens
+    if (/^[0-9a-f]{64}$/i.test(tokenKey)) {
+      adminTokens.set(tokenKey, {
+        ...meta,
+        role: "admin",
+        collegeName: meta.collegeName === "App Creator" ? "College Campus" : (meta.collegeName || "College Campus"),
+        expiresAt: meta.expiresAt || (meta.createdAt ? meta.createdAt + SESSION_TTL_MS : Date.now() + SESSION_TTL_MS)
+      });
+    }
+  }
+}
+for (const [tokenKey, meta] of db.studentSessions) {
+  if (tokenKey && meta && /^[0-9a-f]{64}$/i.test(tokenKey) && !isSessionExpired(meta)) {
+    studentTokens.set(tokenKey, meta);
+  }
+}
+for (const [tokenKey, meta] of db.facultySessions) {
+  if (tokenKey && meta && /^[0-9a-f]{64}$/i.test(tokenKey) && !isSessionExpired(meta)) {
+    facultyTokens.set(tokenKey, meta);
+  }
 }
 
 // Hydrate Admin-created classes + any persisted live room state on boot
 for (const cls of db.classes) {
   if (cls.roomCode) {
     const saved = db.roomsState[cls.roomCode] || null;
-    const room = createRoomState(cls.roomCode, cls.facultyCode, cls.name, cls.facultyName, saved);
+    const room = createRoomState(cls.roomCode, cls.facultyId, cls.name, cls.facultyName, saved);
     if (cls.active === false) room.closed = true;
     rooms.set(cls.roomCode, room);
   }
 }
 for (const [code, saved] of Object.entries(db.roomsState || {})) {
   if (!rooms.has(code) && saved && saved.roomCode) {
-    rooms.set(code, createRoomState(code, saved.facultyPin, saved.className, saved.facultyName, saved));
+    rooms.set(code, createRoomState(code, saved.facultyId, saved.className, saved.facultyName, saved));
   }
 }
 
@@ -321,8 +681,7 @@ let defaultRoomCode =
   Array.from(rooms.keys())[0] ||
   randomRoomCode();
 if (!rooms.has(defaultRoomCode)) {
-  const pin = defaultFacultyCode();
-  rooms.set(defaultRoomCode, createRoomState(defaultRoomCode, pin, "Live Lecture"));
+  rooms.set(defaultRoomCode, createRoomState(defaultRoomCode, null, "Live Lecture"));
 }
 
 function getRoom(code) {
@@ -334,7 +693,7 @@ function getRoom(code) {
 }
 
 function serializeItem(item, clientId, isFaculty, rollNo, revealPostClass = false) {
-  const isOwner = Boolean((clientId && item.clientId === clientId) || (rollNo && item.rollNo === rollNo));
+  const isOwner = Boolean(rollNo && item.rollNo === rollNo);
   return {
     id: item.id,
     type: item.type,
@@ -345,7 +704,7 @@ function serializeItem(item, clientId, isFaculty, rollNo, revealPostClass = fals
     status: item.status,
     createdAt: item.createdAt,
     votes: item.votes.size,
-    voted: clientId ? item.votes.has(clientId) : false,
+    voted: rollNo ? item.votes.has(rollNo) : (clientId ? item.votes.has(clientId) : false),
     // Strictly private to the asking student once class ends (and visible to faculty)
     aiAnswer: item.aiAnswer && (isOwner || isFaculty) && (isFaculty || revealPostClass) ? item.aiAnswer : undefined,
     facultyAnswer: item.facultyAnswer || undefined
@@ -434,15 +793,27 @@ function getRoomStudentsList(room) {
   }
   const rosterByRoll = new Map();
   for (const s of db.students) {
-    if (s.roomCode === room.roomCode) rosterByRoll.set(s.rollNo, s.name);
+    if (s.roomCode === room.roomCode || onlineRolls.has(s.rollNo)) {
+      rosterByRoll.set(s.rollNo, s);
+    }
   }
-  const allRolls = new Set([...onlineRolls, ...rosterByRoll.keys()]);
+  const allRolls = new Set([
+    ...onlineRolls,
+    ...db.students.filter((s) => s.roomCode === room.roomCode).map((s) => s.rollNo)
+  ]);
   return Array.from(allRolls)
-    .map((rollNo) => ({
-      rollNo,
-      name: rosterByRoll.get(rollNo) || "Joined Live",
-      online: onlineRolls.has(rollNo)
-    }))
+    .map((rollNo) => {
+      const stu = rosterByRoll.get(rollNo);
+      return {
+        rollNo,
+        name: stu ? stu.name : "Joined Live",
+        username: stu ? stu.username : "",
+        createdBy: stu ? (stu.createdBy || "System") : "",
+        createdByRole: stu ? (stu.createdByRole || "Admin") : "",
+        createdAt: stu ? stu.createdAt : null,
+        online: onlineRolls.has(rollNo)
+      };
+    })
     .sort((a, b) => Number(b.online) - Number(a.online) || a.rollNo.localeCompare(b.rollNo));
 }
 
@@ -799,20 +1170,80 @@ async function callGeminiJson({ apiKey, parts, temperature = 0.4 }) {
     }
 
     lastStatus = resp.status;
-    lastErr = (await resp.text().catch(() => "")).slice(0, 180);
+    await resp.text().catch(() => "");
     if (resp.status !== 404 || i === candidates.length - 1) {
-      throw new Error(`Gemini API returned ${lastStatus}: ${lastErr}`);
+      throw new Error(`AI service request failed (HTTP ${lastStatus}).`);
     }
   }
 
-  throw new Error(`Gemini API returned ${lastStatus}: ${lastErr}`);
+  throw new Error(`AI service request failed (HTTP ${lastStatus}).`);
 }
 
 function visibleItemsFor(room, clientId, isFaculty, rollNo) {
   if (isFaculty) return room.items;
   return room.items.filter(
-    (it) => it.type === "doubt" || (clientId && it.clientId === clientId) || (rollNo && it.rollNo === rollNo)
+    (it) => it.type === "doubt" || (rollNo && it.rollNo === rollNo)
   );
+}
+
+function getFacultyRooms(facultyId) {
+  if (!facultyId) return [];
+  const list = [];
+  for (const r of rooms.values()) {
+    if (r.facultyId === facultyId) {
+      list.push({
+        roomCode: r.roomCode,
+        className: r.className,
+        closed: Boolean(r.closed),
+        connectedCount: getUniqueStudentCount(r)
+      });
+    }
+  }
+  return list;
+}
+
+function getFacultyLogHistory(facultyId) {
+  if (!facultyId) return [];
+  const now = Date.now();
+  return db.facultyLogs
+    .filter((log) => log.facultyId === facultyId)
+    .slice()
+    .sort((a, b) => (b.loginAt || 0) - (a.loginAt || 0))
+    .slice(0, 60)
+    .map((log) => {
+      const room = rooms.get(log.roomCode);
+      const globalMeta = log.tokenHash ? facultyTokens.get(log.tokenHash) : null;
+      const roomMeta = room && log.tokenHash ? room.facultyTokens.get(log.tokenHash) : null;
+      const meta = globalMeta || roomMeta;
+      const isActive = Boolean(
+        !log.logoutAt &&
+        meta &&
+        (!meta.expiresAt || meta.expiresAt > now) &&
+        (!globalMeta || !globalMeta.activeRoomCode || globalMeta.activeRoomCode === log.roomCode)
+      );
+      const endTs = isActive ? now : (log.logoutAt || log.lastSeenAt || log.loginAt);
+      const durationMs = Math.max(0, endTs - (log.loginAt || endTs));
+      return {
+        id: log.id,
+        roomCode: log.roomCode,
+        className: log.className || `Class ${log.roomCode}`,
+        loginAt: log.loginAt,
+        logoutAt: isActive ? null : (log.logoutAt || log.lastSeenAt || log.loginAt),
+        lastSeenAt: log.lastSeenAt || log.loginAt,
+        active: isActive,
+        durationMs
+      };
+    });
+}
+
+function closeFacultyLogsByTokenHash(tokenHash, endTime = Date.now()) {
+  if (!tokenHash) return;
+  for (const log of db.facultyLogs) {
+    if (log.tokenHash === tokenHash && !log.logoutAt) {
+      log.logoutAt = endTime;
+      log.lastSeenAt = endTime;
+    }
+  }
 }
 
 function buildSnapshot(room, clientId, isFaculty, rollNo) {
@@ -827,6 +1258,7 @@ function buildSnapshot(room, clientId, isFaculty, rollNo) {
     closed: Boolean(room.closed),
     connectedCount: getUniqueStudentCount(room),
     students: isFaculty ? getRoomStudentsList(room) : undefined,
+    facultyLogs: isFaculty && room.facultyId ? getFacultyLogHistory(room.facultyId) : undefined,
     blockedRolls: isFaculty ? Array.from(room.blockedRolls) : undefined,
     items: visibleItemsFor(room, clientId, isFaculty, rollNo).map((it) => serializeItem(it, clientId, isFaculty, rollNo, revealPostClass)),
     resources: room.resources.map(serializeResource),
@@ -956,58 +1388,163 @@ function broadcastSnapshot(room, immediate = false) {
   if (room._broadcastTimer.unref) room._broadcastTimer.unref();
 }
 
-const authAttempts = new Map(); // `${bucket}:${ip}` -> { count, resetAt }
+const authAttempts = new Map(); // `${bucket}:${ip}:${id}` -> { count, resetAt, lockedUntil }
+const AUTH_LOCKOUT_MS = 15 * 60 * 1000;
+const RESET_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
+const RESET_REQUEST_COOLDOWN_MS = 5 * 60 * 1000;
+
+function pruneExpiredResetRequests(now = Date.now()) {
+  if (!Array.isArray(db.passwordResetRequests)) return;
+  db.passwordResetRequests = db.passwordResetRequests.filter(
+    (r) => r && (!r.requestedAt || now - r.requestedAt <= RESET_REQUEST_TTL_MS || r.status !== "pending")
+  );
+}
 
 function getClientIp(req) {
-  const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-  return fwd || req.socket.remoteAddress || "unknown";
+  if (process.env.TRUST_PROXY === "1") {
+    const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    if (fwd) return fwd;
+  }
+  return req.socket.remoteAddress || "unknown";
 }
 
-function checkAuthRateLimit(req, bucket, limit = 15, windowMs = 60000) {
-  const key = `${bucket}:${getClientIp(req)}`;
+function checkAuthRateLimit(req, bucket, identifier = "", limit = 15, windowMs = 60000) {
+  const ip = getClientIp(req);
+  const normId = String(identifier || "").trim().toLowerCase().slice(0, 64);
+  const ipKey = `${bucket}:ip:${ip}`;
+  const idKey = normId ? `${bucket}:id:${ip}:${normId}` : "";
   const now = Date.now();
-  const entry = authAttempts.get(key);
-  if (!entry || now >= entry.resetAt) {
-    if (authAttempts.size > 2000) {
-      for (const [k, v] of authAttempts.entries()) {
-        if (now >= v.resetAt) authAttempts.delete(k);
+  if (authAttempts.size > 2000) {
+    for (const [k, v] of authAttempts.entries()) {
+      if (now >= Math.max(v.resetAt, v.lockedUntil || 0)) authAttempts.delete(k);
+    }
+  }
+  const ipEntry = authAttempts.get(ipKey);
+  if (ipEntry && ((ipEntry.lockedUntil && now < ipEntry.lockedUntil) || (now < ipEntry.resetAt && ipEntry.count >= limit))) {
+    return { allowed: false, key: ipKey, idKey };
+  }
+  if (idKey) {
+    const idEntry = authAttempts.get(idKey);
+    if (idEntry && ((idEntry.lockedUntil && now < idEntry.lockedUntil) || (now < idEntry.resetAt && idEntry.count >= Math.min(limit, 8)))) {
+      return { allowed: false, key: ipKey, idKey };
+    }
+  }
+  return { allowed: true, key: ipKey, idKey };
+}
+
+function recordAuthFailure(rateOrKey, windowMs = 60000) {
+  const now = Date.now();
+  const keys = typeof rateOrKey === "string"
+    ? [rateOrKey]
+    : [rateOrKey.key, rateOrKey.idKey].filter(Boolean);
+  for (const key of keys) {
+    const isIdKey = typeof rateOrKey === "object" && rateOrKey && key === rateOrKey.idKey;
+    const lockThreshold = isIdKey ? 8 : 25;
+    const prev = authAttempts.get(key);
+    if (!prev || now >= Math.max(prev.resetAt, prev.lockedUntil || 0)) {
+      authAttempts.set(key, { count: 1, resetAt: now + windowMs, lockedUntil: 0 });
+    } else {
+      prev.count += 1;
+      if (prev.count >= lockThreshold) {
+        prev.lockedUntil = now + AUTH_LOCKOUT_MS;
       }
     }
-    return { allowed: true, key };
-  }
-  return { allowed: entry.count < limit, key };
-}
-
-function recordAuthFailure(key, windowMs = 60000) {
-  const now = Date.now();
-  const prev = authAttempts.get(key);
-  if (!prev || now >= prev.resetAt) {
-    authAttempts.set(key, { count: 1, resetAt: now + windowMs });
-  } else {
-    prev.count += 1;
   }
 }
 
-function clearAuthFailures(key) {
-  authAttempts.delete(key);
+function clearAuthFailures(rateOrKey) {
+  const keys = typeof rateOrKey === "string"
+    ? [rateOrKey]
+    : [rateOrKey.key, rateOrKey.idKey].filter(Boolean);
+  for (const key of keys) {
+    authAttempts.delete(key);
+  }
 }
 
-function resolveRoomRequestContext(reqUrl) {
-  const reqCode = (reqUrl.searchParams.get("room") || defaultRoomCode).trim().toUpperCase();
-  const clientId = (reqUrl.searchParams.get("clientId") || "").slice(0, 64);
-  const rollNo = normalizeRollNo(reqUrl.searchParams.get("rollNo"));
-  const facultyToken = (reqUrl.searchParams.get("facultyToken") || "").trim();
+function resolveRoomRequestContext(req, reqUrl) {
+  const rawRoomParam = (reqUrl.searchParams.get("room") || "").trim().toUpperCase();
   const inQuiz = reqUrl.searchParams.get("inQuiz") === "1";
-  const room = getRoom(reqCode);
-  if (!room) return { errorStatus: 404, error: "Room code not found. Check the code on the board." };
-  const isFaculty = Boolean(facultyToken && room.facultyTokens.has(facultyToken));
-  if (!isFaculty && room.closed) {
-    return { errorStatus: 410, error: "This class session has been closed by faculty." };
+  const reqRole = (reqUrl.searchParams.get("role") || "").toLowerCase();
+  const reqRollParam = (reqUrl.searchParams.get("rollNo") || "").trim();
+  const reqStudentIdParam = (reqUrl.searchParams.get("studentId") || reqUrl.searchParams.get("userId") || "").trim();
+  const reqFacultyIdParam = (reqUrl.searchParams.get("facultyId") || reqUrl.searchParams.get("userId") || "").trim();
+
+  const facExplicit = hasExplicitToken(req, "x-faculty-token");
+  const stuExplicit = hasExplicitToken(req, "x-student-token");
+  const facultyAccount = verifyFacultyAccount(req);
+  const studentSession = verifyStudent(req);
+
+  let targetRole = reqRole;
+  if (!targetRole) {
+    if (facExplicit && !stuExplicit) targetRole = "faculty";
+    else if (stuExplicit && !facExplicit) targetRole = "student";
+    else if (facultyAccount && !studentSession) targetRole = "faculty";
+    else if (studentSession && !facultyAccount) targetRole = "student";
+    else if (facultyAccount && studentSession) {
+      return { errorStatus: 400, error: "Specify role=student or role=faculty when multiple sessions are active." };
+    }
   }
-  if (!isFaculty && rollNo && room.blockedRolls.has(rollNo)) {
-    return { errorStatus: 403, error: `Roll No ${rollNo} was removed from this session.` };
+
+  if (targetRole === "faculty") {
+    if (!facultyAccount) {
+      const legacyRoom = rawRoomParam ? getRoom(rawRoomParam) : null;
+      const legacyFac = legacyRoom ? verifyFaculty(req, legacyRoom) : null;
+      if (!legacyFac) {
+        return { errorStatus: 401, error: "Faculty authentication required." };
+      }
+      if (reqFacultyIdParam && reqFacultyIdParam !== legacyFac.facultyId) {
+        return { errorStatus: 403, error: "Faculty ID does not match your authenticated account." };
+      }
+      return { room: legacyRoom, clientId: legacyFac.facultyId, rollNo: "", isFaculty: true, inQuiz, student: null };
+    }
+    if (reqFacultyIdParam && reqFacultyIdParam !== facultyAccount.facultyId) {
+      return { errorStatus: 403, error: "Faculty ID does not match your authenticated account." };
+    }
+    const targetCode = rawRoomParam || facultyAccount.activeRoomCode || "";
+    if (!targetCode) {
+      return { errorStatus: 400, error: "Room code is required for faculty stream." };
+    }
+    const room = getRoom(targetCode);
+    if (!room) return { errorStatus: 404, error: "Room code not found. Check the code on the board." };
+    if (!verifyFaculty(req, room)) {
+      return { errorStatus: 403, error: "You are not authorized to access this faculty room." };
+    }
+    return { room, clientId: facultyAccount.facultyId, rollNo: "", isFaculty: true, inQuiz, student: null };
   }
-  return { room, clientId, rollNo, isFaculty, inQuiz };
+
+  if (targetRole === "student") {
+    if (!studentSession) {
+      return { errorStatus: 401, error: "Student authentication required." };
+    }
+    const stuRecord = db.students.find((s) => s.id === studentSession.studentId);
+    if (!stuRecord) {
+      return { errorStatus: 401, error: "Student account not found." };
+    }
+    if (reqStudentIdParam && reqStudentIdParam !== stuRecord.id) {
+      return { errorStatus: 403, error: "User ID does not match your authenticated student account." };
+    }
+    if (reqRollParam && normalizeRollNo(reqRollParam) !== stuRecord.rollNo) {
+      return { errorStatus: 403, error: "Roll No does not match your authenticated account." };
+    }
+    const targetCode = rawRoomParam || (stuRecord.roomCode || "").trim().toUpperCase();
+    if (!targetCode) {
+      return { errorStatus: 403, error: "Join a classroom room from your dashboard first." };
+    }
+    const room = getRoom(targetCode);
+    if (!room) return { errorStatus: 404, error: "Room code not found. Check the code on the board." };
+    if (!stuRecord.roomCode || stuRecord.roomCode !== room.roomCode) {
+      return { errorStatus: 403, error: "You have not joined this classroom room." };
+    }
+    if (room.closed) {
+      return { errorStatus: 410, error: "This class session has been closed by faculty." };
+    }
+    if (room.blockedRolls.has(stuRecord.rollNo)) {
+      return { errorStatus: 403, error: `Roll No ${stuRecord.rollNo} was removed from this session.` };
+    }
+    return { room, clientId: stuRecord.id, rollNo: stuRecord.rollNo, isFaculty: false, inQuiz, student: studentSession };
+  }
+
+  return { errorStatus: 401, error: "Authentication required. Please log in first." };
 }
 
 function closeRoomForStudents(room, reason = "This class session has been closed by faculty.") {
@@ -1031,7 +1568,10 @@ function closeRoomForStudents(room, reason = "This class session has been closed
 function json(res, status, data) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer"
   });
   res.end(JSON.stringify(data));
 }
@@ -1052,7 +1592,16 @@ function parseJsonBody(req, maxBytes = MAX_BODY_BYTES) {
     req.on("end", () => {
       try {
         const raw = Buffer.concat(chunks).toString("utf8");
-        resolve(raw ? JSON.parse(raw) : {});
+        if (!raw) {
+          resolve({});
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          reject(new Error("JSON request body must be an object."));
+          return;
+        }
+        resolve(parsed);
       } catch (_) {
         reject(new Error("Invalid JSON"));
       }
@@ -1061,56 +1610,521 @@ function parseJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
-function verifyFaculty(req, room, bodyToken) {
-  const token = bodyToken || req.headers["x-faculty-token"];
-  return Boolean(token && room.facultyTokens.has(token));
+function verifyFacultyAccount(req, bodyToken) {
+  const token = extractToken(req, "x-faculty-token", COOKIE_FACULTY, bodyToken);
+  if (!token || !isValidTokenFormat(token)) return null;
+  const tHash = hashToken(token);
+  const meta = facultyTokens.get(tHash);
+  if (!meta) return null;
+  const now = Date.now();
+  if (isSessionExpired(meta, now)) {
+    facultyTokens.delete(tHash);
+    closeFacultyLogsByTokenHash(tHash, meta.expiresAt || now);
+    scheduleSaveDb();
+    return null;
+  }
+  if (isSessionUaMismatch(meta, req)) return null;
+  const fac = db.faculties.find((f) => f.id === meta.facultyId);
+  if (!fac) {
+    facultyTokens.delete(tHash);
+    closeFacultyLogsByTokenHash(tHash, now);
+    scheduleSaveDb();
+    return null;
+  }
+  touchSessionActivity(meta, now);
+  return { ...meta, tokenHash: tHash, faculty: fac };
 }
 
-function resolveAdminRole(adminObj, index) {
-  if (!adminObj) return "session_admin";
-  if (adminObj.role === "creator" || adminObj.role === "session_admin") return adminObj.role;
-  return adminObj.assignedBy === "Sign-up" || index === 0 ? "creator" : "session_admin";
+function verifyFaculty(req, room, bodyToken) {
+  if (!room) return null;
+  const account = verifyFacultyAccount(req, bodyToken);
+  if (account) {
+    if (!room.facultyId || room.facultyId !== account.facultyId) {
+      return null;
+    }
+    const now = Date.now();
+    const logEntry = db.facultyLogs.find((l) => l.tokenHash === account.tokenHash && l.roomCode === room.roomCode && !l.logoutAt);
+    if (logEntry && now - (logEntry.lastSeenAt || 0) > 5000) {
+      logEntry.lastSeenAt = now;
+      scheduleSaveDb();
+    }
+    return account;
+  }
+  // Fallback for legacy room-scoped faculty tokens
+  const token = extractToken(req, "x-faculty-token", COOKIE_FACULTY, bodyToken);
+  if (!token || !isValidTokenFormat(token)) return null;
+  const tHash = hashToken(token);
+  const meta = room.facultyTokens.get(tHash);
+  if (!meta) return null;
+  const now = Date.now();
+  if (isSessionExpired(meta, now)) {
+    room.facultyTokens.delete(tHash);
+    closeFacultyLogsByTokenHash(tHash, meta.expiresAt || now);
+    scheduleSaveDb();
+    return null;
+  }
+  if (isSessionUaMismatch(meta, req)) return null;
+  const fac = db.faculties.find((f) => f.id === meta.facultyId);
+  if (!fac) {
+    room.facultyTokens.delete(tHash);
+    closeFacultyLogsByTokenHash(tHash, now);
+    scheduleSaveDb();
+    return null;
+  }
+  if (!room.facultyId || room.facultyId !== fac.id) {
+    return null;
+  }
+  touchSessionActivity(meta, now);
+  const logEntry = db.facultyLogs.find((l) => l.tokenHash === tHash && l.roomCode === room.roomCode && !l.logoutAt);
+  if (logEntry && now - (logEntry.lastSeenAt || 0) > 5000) {
+    logEntry.lastSeenAt = now;
+    scheduleSaveDb();
+  }
+  return meta;
 }
 
 function verifyAdmin(req, bodyToken) {
-  const token = bodyToken || req.headers["x-admin-token"];
-  return token ? adminTokens.get(token) || null : null;
-}
-
-function requireSessionAdmin(req, res, bodyToken) {
-  const admin = verifyAdmin(req, bodyToken);
-  if (!admin) {
-    json(res, 403, { error: "Session Admin login required." });
+  const token = extractToken(req, "x-admin-token", COOKIE_ADMIN, bodyToken);
+  if (!token || !isValidTokenFormat(token)) return null;
+  const tHash = hashToken(token);
+  const meta = adminTokens.get(tHash);
+  if (!meta) return null;
+  const now = Date.now();
+  if (isSessionExpired(meta, now) || (!meta.expiresAt && meta.createdAt && now - meta.createdAt > SESSION_TTL_MS)) {
+    adminTokens.delete(tHash);
+    scheduleSaveDb();
     return null;
   }
-  if (admin.role !== "session_admin") {
-    json(res, 403, { error: "App Creator only assigns Session Admins. Sign in as a College Session Admin to manage sessions, faculties, and students." });
+  if (isSessionUaMismatch(meta, req)) return null;
+  const adminExists = db.admins.some((a) => a.id === meta.adminId);
+  if (!adminExists) {
+    adminTokens.delete(tHash);
+    scheduleSaveDb();
+    return null;
+  }
+  touchSessionActivity(meta, now);
+  return meta;
+}
+
+function verifyStudent(req, bodyToken) {
+  const token = extractToken(req, "x-student-token", COOKIE_STUDENT, bodyToken);
+  if (!token || !isValidTokenFormat(token)) return null;
+  const tHash = hashToken(token);
+  const meta = studentTokens.get(tHash);
+  if (!meta) return null;
+  const now = Date.now();
+  if (isSessionExpired(meta, now)) {
+    studentTokens.delete(tHash);
+    scheduleSaveDb();
+    return null;
+  }
+  if (isSessionUaMismatch(meta, req)) return null;
+  const student = db.students.find((s) => s.id === meta.studentId);
+  if (!student) {
+    studentTokens.delete(tHash);
+    scheduleSaveDb();
+    return null;
+  }
+  touchSessionActivity(meta, now);
+  return { ...meta, rollNo: student.rollNo, name: student.name, username: student.username };
+}
+
+function revokeSessionsForAdmin(adminId) {
+  for (const [tHash, meta] of adminTokens.entries()) {
+    if (meta && meta.adminId === adminId) adminTokens.delete(tHash);
+  }
+}
+
+function revokeSessionsForFaculty(facultyId) {
+  const now = Date.now();
+  for (const [tHash, meta] of facultyTokens.entries()) {
+    if (meta && meta.facultyId === facultyId) {
+      facultyTokens.delete(tHash);
+      closeFacultyLogsByTokenHash(tHash, now);
+    }
+  }
+  for (const room of rooms.values()) {
+    for (const [tHash, meta] of room.facultyTokens.entries()) {
+      if (meta && meta.facultyId === facultyId) {
+        room.facultyTokens.delete(tHash);
+        closeFacultyLogsByTokenHash(tHash, now);
+      }
+    }
+  }
+}
+
+function revokeSessionsForStudent(studentId) {
+  for (const [tHash, meta] of studentTokens.entries()) {
+    if (meta && meta.studentId === studentId) studentTokens.delete(tHash);
+  }
+}
+
+function requireAdmin(req, res, bodyToken) {
+  const admin = verifyAdmin(req, bodyToken);
+  if (!admin) {
+    json(res, 403, { error: "Admin login required." });
     return null;
   }
   return admin;
 }
 
-function buildAdminDashboardPayload() {
+function normalizeYear(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  const cleaned = String(raw).trim().replace(/\s+/g, " ");
+  if (!cleaned) return "";
+  const map = {
+    "1": "1st Year",
+    "1st": "1st Year",
+    "i": "1st Year",
+    "first": "1st Year",
+    "2": "2nd Year",
+    "2nd": "2nd Year",
+    "ii": "2nd Year",
+    "second": "2nd Year",
+    "3": "3rd Year",
+    "3rd": "3rd Year",
+    "iii": "3rd Year",
+    "third": "3rd Year",
+    "4": "4th Year",
+    "4th": "4th Year",
+    "iv": "4th Year",
+    "fourth": "4th Year"
+  };
+  const low = cleaned.toLowerCase();
+  if (map[low]) return map[low];
+  return cleaned.slice(0, 30);
+}
+
+function normalizeSemester(raw) {
+  if (raw === undefined || raw === null) return { valid: true, value: "" };
+  if (typeof raw !== "string" && typeof raw !== "number") return { valid: false, value: "" };
+  const cleaned = String(raw).trim().replace(/\s+/g, " ");
+  if (!cleaned) return { valid: true, value: "" };
+  const compact = cleaned
+    .toLowerCase()
+    .replace(/\b(?:semester|sem)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (compact === "1" || compact === "1st" || compact === "i" || compact === "first" || compact === "s1") {
+    return { valid: true, value: "Semester 1" };
+  }
+  if (compact === "2" || compact === "2nd" || compact === "ii" || compact === "second" || compact === "s2") {
+    return { valid: true, value: "Semester 2" };
+  }
+  return { valid: false, value: "" };
+}
+
+function createStudentAccount({ rawRoll, rawName, rawUsername, rawPassword, roomCode, departmentId = "", sectionId = "", year = "", semester = "", createdBy = "System", createdByRole = "Admin" }) {
+  const rollNo = normalizeRollNo(rawRoll || "");
+  const name = validateName(rawName, 2, 60);
+  const username = normalizeUsername(rawUsername);
+  const passwordErr = validatePassword(rawPassword);
+
+  if (!rawRoll || !isValidRollNo(rollNo)) {
+    return { status: 400, error: "Enter a valid Roll No (2–20 letters/numbers, e.g. 23CSD041)." };
+  }
+  if (!name) {
+    return { status: 400, error: "Student name must be 2–60 characters." };
+  }
+  if (!username) {
+    return { status: 400, error: "Enter a valid student username or email (3–64 characters, no spaces)." };
+  }
+  if (passwordErr) {
+    return { status: 400, error: passwordErr };
+  }
+  if (roomCode && !getRoom(roomCode)) {
+    return { status: 404, error: "Assigned session room not found." };
+  }
+  let resolvedDeptId = String(departmentId || "").trim();
+  const resolvedSecId = String(sectionId || "").trim();
+  let secObj = null;
+  if (resolvedSecId) {
+    secObj = db.sections.find((x) => x.id === resolvedSecId);
+    if (!secObj) return { status: 404, error: "Selected section not found." };
+    if (resolvedDeptId && secObj.departmentId !== resolvedDeptId) {
+      return { status: 400, error: "Section does not belong to selected department." };
+    }
+    resolvedDeptId = secObj.departmentId;
+  } else if (resolvedDeptId && !db.departments.some((d) => d.id === resolvedDeptId)) {
+    return { status: 404, error: "Selected department not found." };
+  }
+  if (isUsernameTaken(username)) {
+    return { status: 409, error: "An account with this username/email already exists." };
+  }
+  if (db.students.some((s) => s.rollNo === rollNo)) {
+    return { status: 409, error: `Student with Roll No ${rollNo} is already registered.` };
+  }
+  const semCheck = normalizeSemester(semester);
+  if (!semCheck.valid) {
+    return { status: 400, error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." };
+  }
+  const resolvedYear = normalizeYear(year) || (secObj ? normalizeYear(secObj.year || "") : "");
+  const resolvedSemester = semCheck.value || (secObj ? normalizeSemester(secObj.semester || "").value : "");
+  const { salt, hash } = hashPassword(rawPassword);
+  const student = {
+    id: crypto.randomBytes(6).toString("hex"),
+    rollNo,
+    name,
+    username,
+    roomCode: roomCode || "",
+    departmentId: resolvedDeptId,
+    sectionId: resolvedSecId,
+    year: resolvedYear,
+    semester: resolvedSemester,
+    createdBy,
+    createdByRole,
+    salt,
+    hash,
+    createdAt: Date.now()
+  };
+  db.students.push(student);
+  return { student };
+}
+
+function sanitizeFaculty(f) {
+  const dept = f.departmentId ? db.departments.find((d) => d.id === f.departmentId) : null;
+  const deptName = dept ? dept.name : (f.department || "General");
   return {
-    admins: db.admins.map((a, idx) => ({
+    id: f.id,
+    name: f.name,
+    departmentId: dept ? dept.id : "",
+    departmentName: dept ? dept.name : "",
+    department: deptName,
+    year: f.year || "",
+    semester: f.semester || "",
+    username: f.username,
+    createdBy: f.createdBy || "Admin",
+    createdAt: f.createdAt
+  };
+}
+
+function sanitizeStudent(s) {
+  const dept = s.departmentId ? db.departments.find((d) => d.id === s.departmentId) : null;
+  const sec = s.sectionId ? db.sections.find((x) => x.id === s.sectionId) : null;
+  return {
+    id: s.id,
+    rollNo: s.rollNo,
+    name: s.name,
+    username: s.username,
+    roomCode: s.roomCode || "",
+    departmentId: dept ? dept.id : "",
+    departmentName: dept ? dept.name : "",
+    sectionId: sec ? sec.id : "",
+    sectionName: sec ? sec.name : "",
+    year: s.year || (sec ? sec.year || "" : ""),
+    semester: s.semester || (sec ? sec.semester || "" : ""),
+    createdBy: s.createdBy || "System",
+    createdByRole: s.createdByRole || "Admin",
+    createdAt: s.createdAt
+  };
+}
+
+function getStudentEffectiveMeta(stu) {
+  const sec = stu.sectionId ? db.sections.find((x) => x.id === stu.sectionId) : null;
+  const dept = stu.departmentId ? db.departments.find((d) => d.id === stu.departmentId) : null;
+  return {
+    deptName: dept ? dept.name : "",
+    secName: sec ? sec.name : "",
+    year: stu.year || (sec ? sec.year || "" : ""),
+    semester: stu.semester || (sec ? sec.semester || "" : "")
+  };
+}
+
+async function sendSmtpMailIfConfigured({ recipients = [], subject = "", body = "", replyTo = "" }) {
+  const host = (process.env.SMTP_HOST || "").trim();
+  const user = (process.env.SMTP_USER || "").trim();
+  const pass = (process.env.SMTP_PASS || "").trim();
+  const emailTargets = Array.from(new Set(
+    (Array.isArray(recipients) ? recipients : []).map((r) => String(r || "").trim()).filter((r) => r.includes("@"))
+  ));
+  if (!host || !user || !pass) {
+    return { configured: false, attempted: emailTargets.length, sent: 0, failed: 0 };
+  }
+  if (emailTargets.length === 0) {
+    return { configured: true, attempted: 0, sent: 0, failed: 0 };
+  }
+  const mailScript = path.join(__dirname, "SmartDataExtractor", "backend", "send_mail.py");
+  if (!fs.existsSync(mailScript)) {
+    return { configured: false, attempted: emailTargets.length, sent: 0, failed: 0 };
+  }
+  const pythonBin = process.env.PYTHON_BIN || "python";
+  return new Promise((resolve) => {
+    try {
+      const proc = spawn(pythonBin, [mailScript], {
+        cwd: __dirname,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+      let stdout = "";
+      const timer = setTimeout(() => {
+        try { proc.kill(); } catch (_) {}
+        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+      }, 15000);
+      proc.stdout.on("data", (c) => { stdout += c.toString("utf8"); });
+      proc.on("error", () => {
+        clearTimeout(timer);
+        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+      });
+      proc.on("close", () => {
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          resolve(parsed);
+        } catch (_) {
+          resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+        }
+      });
+      proc.stdin.write(JSON.stringify({ recipients: emailTargets, subject, body, replyTo }));
+      proc.stdin.end();
+    } catch (_) {
+      resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+    }
+  });
+}
+
+function buildAdminMailPayload(adminId = "") {
+  const allMails = Array.isArray(db.mails) ? db.mails : [];
+  const inbox = allMails
+    .filter((m) => m.direction === "student_to_admin" && (!Array.isArray(m.recipientIds) || m.recipientIds.length === 0 || !adminId || m.recipientIds.includes(adminId)))
+    .slice()
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 120)
+    .map((m) => ({
+      id: m.id,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      senderUsername: m.senderUsername,
+      senderRollNo: m.senderRollNo || "",
+      subject: m.subject,
+      body: m.body,
+      recipientSummary: Array.isArray(m.recipientLabels) && m.recipientLabels.length ? m.recipientLabels.join(", ") : "All Admins",
+      unread: adminId ? !(Array.isArray(m.readBy) && m.readBy.includes(adminId)) : !(Array.isArray(m.readBy) && m.readBy.length > 0),
+      smtpSummary: m.smtpSummary || null,
+      createdAt: m.createdAt
+    }));
+  const sent = allMails
+    .filter((m) => m.direction === "admin_to_student")
+    .slice()
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 120)
+    .map((m) => ({
+      id: m.id,
+      senderName: m.senderName,
+      scope: m.scope,
+      recipientCount: Array.isArray(m.recipientIds) ? m.recipientIds.length : 0,
+      recipientSummary: Array.isArray(m.recipientLabels) && m.recipientLabels.length ? m.recipientLabels.join(", ") : (m.groupLabel || m.scope),
+      subject: m.subject,
+      body: m.body,
+      smtpSummary: m.smtpSummary || null,
+      createdAt: m.createdAt
+    }));
+  const unreadCount = inbox.filter((m) => m.unread).length;
+  return { inbox, sent, unreadCount };
+}
+
+function buildStudentMailPayload(stuRecord) {
+  const allMails = Array.isArray(db.mails) ? db.mails : [];
+  const inbox = allMails
+    .filter((m) => m.direction === "admin_to_student" && (m.scope === "all" || (Array.isArray(m.recipientIds) && m.recipientIds.includes(stuRecord.id))))
+    .slice()
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 100)
+    .map((m) => ({
+      id: m.id,
+      senderName: m.senderName || "Admin",
+      scope: m.scope,
+      recipientSummary: m.scope === "all" ? "All Students" : (m.scope === "group" ? (m.groupLabel || "Class Group") : "Personal Message"),
+      subject: m.subject,
+      body: m.body,
+      unread: !(Array.isArray(m.readBy) && m.readBy.includes(stuRecord.id)),
+      createdAt: m.createdAt
+    }));
+  const sent = allMails
+    .filter((m) => m.direction === "student_to_admin" && m.senderId === stuRecord.id)
+    .slice()
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 100)
+    .map((m) => ({
+      id: m.id,
+      recipientSummary: Array.isArray(m.recipientLabels) && m.recipientLabels.length ? m.recipientLabels.join(", ") : "All Admins",
+      subject: m.subject,
+      body: m.body,
+      smtpSummary: m.smtpSummary || null,
+      createdAt: m.createdAt
+    }));
+  const unreadCount = inbox.filter((m) => m.unread).length;
+  const admins = db.admins.map((a) => ({
+    id: a.id,
+    name: a.name,
+    collegeName: a.collegeName || "College Campus"
+  }));
+  return { inbox, sent, unreadCount, admins };
+}
+
+function buildAdminDashboardPayload(adminId = "") {
+  const mailSummary = buildAdminMailPayload(adminId);
+  return {
+    admins: db.admins.map((a) => ({
       id: a.id,
       name: a.name,
       username: a.username,
       collegeName: a.collegeName || "College Campus",
-      role: resolveAdminRole(a, idx),
-      assignedBy: a.assignedBy || "Self-registered",
+      role: "admin",
+      assignedBy: a.assignedBy || "Sign-up",
       createdAt: a.createdAt
     })),
-    faculties: db.faculties,
-    students: db.students,
+    departments: db.departments.map((d) => ({
+      id: d.id,
+      name: d.name,
+      code: d.code || "",
+      createdBy: d.createdBy || "Admin",
+      createdAt: d.createdAt,
+      sectionCount: db.sections.filter((sec) => sec.departmentId === d.id).length,
+      facultyCount: db.faculties.filter((f) => f.departmentId === d.id).length,
+      studentCount: db.students.filter((st) => st.departmentId === d.id).length
+    })),
+    sections: db.sections.map((sec) => {
+      const dept = db.departments.find((d) => d.id === sec.departmentId);
+      return {
+        id: sec.id,
+        departmentId: sec.departmentId,
+        departmentName: dept ? dept.name : "",
+        name: sec.name,
+        year: sec.year || "",
+        semester: sec.semester || "",
+        createdBy: sec.createdBy || "Admin",
+        createdAt: sec.createdAt,
+        studentCount: db.students.filter((st) => st.sectionId === sec.id).length
+      };
+    }),
+    faculties: db.faculties.map(sanitizeFaculty),
+    students: db.students
+      .slice()
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map(sanitizeStudent),
     classes: db.classes.map((c) => {
       const live = rooms.get(c.roomCode);
       return {
-        ...c,
+        id: c.id,
+        name: c.name,
+        roomCode: c.roomCode,
+        facultyId: c.facultyId || null,
+        facultyName: c.facultyName || "",
+        active: c.active !== false,
+        avgRating: c.avgRating || 0,
+        totalReviews: c.totalReviews || 0,
+        createdBy: c.createdBy,
+        createdAt: c.createdAt,
         connectedCount: live ? getUniqueStudentCount(live) : 0,
         studentCount: db.students.filter((s) => s.roomCode === c.roomCode).length
       };
-    })
+    }),
+    passwordResetRequests: (pruneExpiredResetRequests(), db.passwordResetRequests)
+      .filter((r) => r.status === "pending")
+      .slice()
+      .sort((a, b) => (b.requestedAt || 0) - (a.requestedAt || 0)),
+    unreadMailCount: mailSummary.unreadCount,
+    mailData: mailSummary
   };
 }
 
@@ -1130,17 +2144,25 @@ function serveStatic(req, reqPath, res) {
     }
     const ext = path.extname(resolved);
     const etag = `"${crypto.createHash("sha1").update(content).digest("hex").slice(0, 16)}"`;
+    const isHtml = ext === ".html";
     const headers = {
       "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-      "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=300, must-revalidate",
-      "ETag": etag,
-      "Vary": "Accept-Encoding"
+      "Cache-Control": isHtml ? "no-store, no-cache, must-revalidate, private" : "public, max-age=300, must-revalidate",
+      "Vary": "Accept-Encoding",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer"
     };
-
-    if (req.headers["if-none-match"] === etag) {
-      res.writeHead(304, headers);
-      res.end();
-      return;
+    if (isHtml) {
+      headers["Pragma"] = "no-cache";
+      headers["Expires"] = "0";
+    } else {
+      headers["ETag"] = etag;
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
     }
 
     const acceptEnc = String(req.headers["accept-encoding"] || "");
@@ -1163,41 +2185,227 @@ function serveStatic(req, reqPath, res) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  try {
+  const safeUrlHost = isTrustedHostHeader(req.headers.host) ? req.headers.host : "localhost";
+  const reqUrl = new URL(req.url, `http://${safeUrlHost}`);
   const pathname = reqUrl.pathname;
+
+  if (pathname.startsWith("/api/") && !checkCsrfGuard(req)) {
+    json(res, 403, { error: "Cross-origin state-changing request rejected." });
+    return;
+  }
 
   if (req.method === "GET" && pathname === "/health") {
     json(res, 200, { ok: true, rooms: rooms.size });
     return;
   }
 
-  // Public room join metadata
+  // Room join / server metadata (active classes directory restricted to authenticated sessions)
   if (req.method === "GET" && pathname === "/api/info") {
     const reqRoomCode = (reqUrl.searchParams.get("room") || "").trim().toUpperCase();
+    const adminAuth = verifyAdmin(req);
+    const facAuth = verifyFacultyAccount(req);
+    const stuAuth = verifyStudent(req);
+    const isAuthenticated = Boolean(adminAuth || facAuth || stuAuth);
+
     const room = reqRoomCode ? getRoom(reqRoomCode) : getRoom(defaultRoomCode);
-    if (!room) {
+    if (reqRoomCode && !room) {
       json(res, 404, { error: "Room not found." });
       return;
     }
-    const origin = getRequestOrigin(req);
-    json(res, 200, {
-      roomCode: room.roomCode,
-      className: room.className,
-      defaultRoomCode,
-      port: PORT,
-      primaryUrl: `${origin}/?room=${room.roomCode}`,
-      setupKeyRequired: Boolean((process.env.ADMIN_SETUP_KEY || "").trim()),
-      classes: db.classes.filter((c) => c.active !== false).map((c) => ({
+
+    let visibleClasses = [];
+    if (adminAuth || stuAuth) {
+      visibleClasses = db.classes.filter((c) => c.active !== false).map((c) => ({
         roomCode: c.roomCode,
         name: c.name
-      }))
+      }));
+    } else if (facAuth) {
+      visibleClasses = db.classes
+        .filter((c) => c.active !== false && c.facultyId === facAuth.facultyId)
+        .map((c) => ({
+          roomCode: c.roomCode,
+          name: c.name
+        }));
+    }
+
+    const origin = getRequestOrigin(req);
+    const safeRoomCode = room && (isAuthenticated || !reqRoomCode) ? room.roomCode : "";
+    const safeClassName = room && isAuthenticated ? room.className : "";
+    json(res, 200, {
+      roomCode: safeRoomCode,
+      className: safeClassName,
+      defaultRoomCode: isAuthenticated ? defaultRoomCode : "",
+      port: PORT,
+      primaryUrl: safeRoomCode ? `${origin}/?room=${safeRoomCode}` : origin,
+      setupKeyRequired: Boolean((process.env.ADMIN_SETUP_KEY || "").trim()),
+      classes: visibleClasses
     });
+    return;
+  }
+
+  // Authenticated session introspection (strictly role-scoped when ?role= is supplied)
+  if (req.method === "GET" && pathname === "/api/auth/me") {
+    const reqRole = (reqUrl.searchParams.get("role") || "").trim().toLowerCase();
+    const reqRoomCode = (reqUrl.searchParams.get("room") || "").trim().toUpperCase();
+    const room = reqRoomCode ? getRoom(reqRoomCode) : null;
+    const admin = (!reqRole || reqRole === "admin") ? verifyAdmin(req) : null;
+    const facultyAcct = (!reqRole || reqRole === "faculty") ? verifyFacultyAccount(req) : null;
+    const faculty = facultyAcct ? (room ? verifyFaculty(req, room) : facultyAcct) : null;
+    const student = (!reqRole || reqRole === "student") ? verifyStudent(req) : null;
+    const stuRecord = student ? db.students.find((s) => s.id === student.studentId) : null;
+    json(res, 200, {
+      admin: admin ? { id: admin.adminId, username: admin.username, name: admin.name, role: admin.role, collegeName: admin.collegeName } : null,
+      faculty: faculty
+        ? {
+            ...sanitizeFaculty(faculty.faculty),
+            id: faculty.facultyId,
+            roomCode: room ? room.roomCode : (faculty.activeRoomCode || ""),
+            className: room ? room.className : "",
+            rooms: getFacultyRooms(faculty.facultyId),
+            logs: getFacultyLogHistory(faculty.facultyId)
+          }
+        : null,
+      student: stuRecord
+        ? {
+            ...sanitizeStudent(stuRecord),
+            className: stuRecord.roomCode ? (getRoom(stuRecord.roomCode)?.className || "") : ""
+          }
+        : null
+    });
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/student/me") {
+    const student = verifyStudent(req);
+    if (!student) {
+      json(res, 401, { error: "Student login required." });
+      return;
+    }
+    const reqId = (reqUrl.searchParams.get("studentId") || reqUrl.searchParams.get("userId") || "").trim();
+    const reqRoll = (reqUrl.searchParams.get("rollNo") || "").trim();
+    if (reqId && reqId !== student.studentId) {
+      json(res, 403, { error: "Access denied for another student's profile." });
+      return;
+    }
+    if (reqRoll && normalizeRollNo(reqRoll) !== student.rollNo) {
+      json(res, 403, { error: "Access denied for another student's roll number." });
+      return;
+    }
+    const stuRecord = db.students.find((s) => s.id === student.studentId);
+    if (!stuRecord) {
+      json(res, 401, { error: "Student account not found." });
+      return;
+    }
+    const joinedRoom = stuRecord.roomCode ? getRoom(stuRecord.roomCode) : null;
+    json(res, 200, {
+      ok: true,
+      role: "student",
+      student: {
+        ...sanitizeStudent(stuRecord),
+        className: joinedRoom ? joinedRoom.className : ""
+      }
+    });
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/faculty/me") {
+    const facAuth = verifyFacultyAccount(req);
+    if (!facAuth) {
+      json(res, 401, { error: "Faculty login required." });
+      return;
+    }
+    const reqId = (reqUrl.searchParams.get("facultyId") || reqUrl.searchParams.get("userId") || "").trim();
+    if (reqId && reqId !== facAuth.facultyId) {
+      json(res, 403, { error: "Access denied for another faculty member's profile." });
+      return;
+    }
+    const reqRoomCode = (reqUrl.searchParams.get("room") || "").trim().toUpperCase();
+    const reqRoom = reqRoomCode ? getRoom(reqRoomCode) : null;
+    if (reqRoomCode && (!reqRoom || reqRoom.facultyId !== facAuth.facultyId)) {
+      json(res, 403, { error: "You are not assigned to this faculty room." });
+      return;
+    }
+    const activeCode = reqRoom ? reqRoom.roomCode : (facAuth.activeRoomCode || "");
+    const activeRoom = activeCode && getRoom(activeCode)?.facultyId === facAuth.facultyId ? getRoom(activeCode) : null;
+    json(res, 200, {
+      ok: true,
+      role: "faculty",
+      faculty: sanitizeFaculty(facAuth.faculty),
+      roomCode: activeRoom ? activeRoom.roomCode : "",
+      className: activeRoom ? activeRoom.className : "",
+      rooms: getFacultyRooms(facAuth.facultyId),
+      logs: getFacultyLogHistory(facAuth.facultyId)
+    });
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/admin/me") {
+    const admin = verifyAdmin(req);
+    if (!admin) {
+      json(res, 401, { error: "Admin login required." });
+      return;
+    }
+    const reqId = (reqUrl.searchParams.get("adminId") || reqUrl.searchParams.get("userId") || "").trim();
+    if (reqId && reqId !== admin.adminId) {
+      json(res, 403, { error: "Access denied for another admin profile." });
+      return;
+    }
+    json(res, 200, {
+      ok: true,
+      role: "admin",
+      admin: {
+        id: admin.adminId,
+        username: admin.username,
+        name: admin.name,
+        role: admin.role,
+        collegeName: admin.collegeName
+      }
+    });
+    return;
+  }
+
+  // Logout (revokes only the targeted role token unless role === "all" or unspecified on /api/auth/logout)
+  if (req.method === "POST" && ["/api/auth/logout", "/api/admin/logout", "/api/faculty/logout", "/api/student/logout"].includes(pathname)) {
+    try {
+      const body = await parseJsonBody(req).catch(() => ({}));
+      const role = typeof body.role === "string" ? body.role.trim().toLowerCase() : "";
+      const logoutAll = pathname === "/api/auth/logout" && (!role || role === "all");
+      const clearAdmin = pathname === "/api/admin/logout" || logoutAll || role === "admin";
+      const clearFaculty = pathname === "/api/faculty/logout" || logoutAll || role === "faculty";
+      const clearStudent = pathname === "/api/student/logout" || logoutAll || role === "student";
+
+      if (clearAdmin) {
+        const t = extractToken(req, "x-admin-token", COOKIE_ADMIN, body.adminToken);
+        if (t) adminTokens.delete(hashToken(t));
+        clearAuthCookie(res, req, COOKIE_ADMIN);
+      }
+      if (clearFaculty) {
+        const t = extractToken(req, "x-faculty-token", COOKIE_FACULTY, body.facultyToken);
+        if (t) {
+          const tHash = hashToken(t);
+          facultyTokens.delete(tHash);
+          for (const r of rooms.values()) r.facultyTokens.delete(tHash);
+          closeFacultyLogsByTokenHash(tHash, Date.now());
+        }
+        clearAuthCookie(res, req, COOKIE_FACULTY);
+      }
+      if (clearStudent) {
+        const t = extractToken(req, "x-student-token", COOKIE_STUDENT, body.studentToken);
+        if (t) studentTokens.delete(hashToken(t));
+        clearAuthCookie(res, req, COOKIE_STUDENT);
+      }
+      saveDb();
+      json(res, 200, { ok: true });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
     return;
   }
 
   // HTTP Polling fallback snapshot endpoint (matches SSE snapshot schema)
   if (req.method === "GET" && pathname === "/api/snapshot") {
-    const ctx = resolveRoomRequestContext(reqUrl);
+    const ctx = resolveRoomRequestContext(req, reqUrl);
     if (ctx.errorStatus) {
       json(res, ctx.errorStatus, { error: ctx.error });
       return;
@@ -1221,7 +2429,7 @@ const server = http.createServer(async (req, res) => {
 
   // Real-time event stream
   if (req.method === "GET" && pathname === "/api/stream") {
-    const ctx = resolveRoomRequestContext(reqUrl);
+    const ctx = resolveRoomRequestContext(req, reqUrl);
     if (ctx.errorStatus) {
       json(res, ctx.errorStatus, { error: ctx.error });
       return;
@@ -1253,49 +2461,58 @@ const server = http.createServer(async (req, res) => {
   // ==================== ADMIN AUTH & MANAGEMENT ====================
   if (req.method === "POST" && pathname === "/api/admin/signup") {
     try {
-      const rate = checkAuthRateLimit(req, "admin_signup");
+      const body = await parseJsonBody(req);
+      const rawUser = requireString(body.username);
+      const rate = checkAuthRateLimit(req, "admin_signup", rawUser || "");
       if (!rate.allowed) {
         json(res, 429, { error: "Too many signup attempts. Please wait a minute." });
         return;
       }
-      const body = await parseJsonBody(req);
-      // Lock public admin signup if ADMIN_SETUP_KEY is configured, or once an initial admin exists
-      const setupKey = (process.env.ADMIN_SETUP_KEY || "").trim();
-      const suppliedKey = String(body.setupKey || "").trim();
-      if (setupKey) {
-        if (suppliedKey !== setupKey) {
-          recordAuthFailure(rate.key);
-          json(res, 403, {
-            error: db.admins.length > 0
-              ? "Admin portal already initialized. Valid Setup Key required."
-              : "Valid Admin Setup Key is required to initialize App Creator."
-          });
-          return;
-        }
-      } else if (db.admins.length > 0) {
-        recordAuthFailure(rate.key);
+      if (db.admins.length > 0) {
+        recordAuthFailure(rate);
         json(res, 403, { error: "Admin portal already initialized. Ask an existing Admin to assign your account." });
         return;
       }
-      const name = String(body.name || "").trim().slice(0, 60);
-      const username = String(body.username || "").trim().toLowerCase().slice(0, 60);
-      const password = String(body.password || "");
-      if (!name || !username || password.trim().length < 4) {
-        json(res, 400, { error: "Name, username/email, and non-blank password (4+ chars) are required." });
+      const setupKey = (process.env.ADMIN_SETUP_KEY || "").trim();
+      if (setupKey) {
+        const suppliedKey = requireString(body.setupKey);
+        if (!suppliedKey || !timingSafeEqualStr(suppliedKey.trim(), setupKey)) {
+          recordAuthFailure(rate);
+          json(res, 403, { error: "Valid Admin Setup Key is required to initialize Admin portal." });
+          return;
+        }
+      } else if (!isLocalRequest(req)) {
+        recordAuthFailure(rate);
+        json(res, 403, { error: "Initial Admin setup without ADMIN_SETUP_KEY is only allowed from localhost." });
         return;
       }
-      if (db.admins.some((a) => a.username === username)) {
-        json(res, 409, { error: "An admin with that username/email already exists." });
+      const name = validateName(body.name, 2, 60);
+      const username = normalizeUsername(body.username);
+      const passwordErr = validatePassword(body.password);
+      if (!name) {
+        json(res, 400, { error: "Name must be 2–60 characters." });
         return;
       }
-      clearAuthFailures(rate.key);
-      const { salt, hash } = hashPassword(password);
+      if (!username) {
+        json(res, 400, { error: "Enter a valid username or email (3–64 characters, no spaces)." });
+        return;
+      }
+      if (passwordErr) {
+        json(res, 400, { error: passwordErr });
+        return;
+      }
+      if (isUsernameTaken(username)) {
+        json(res, 409, { error: "An account with that username/email already exists." });
+        return;
+      }
+      clearAuthFailures(rate);
+      const { salt, hash } = hashPassword(body.password);
       const admin = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
         username,
-        role: "creator",
-        collegeName: "App Creator",
+        role: "admin",
+        collegeName: "College Campus",
         salt,
         hash,
         assignedBy: "Sign-up",
@@ -1303,20 +2520,25 @@ const server = http.createServer(async (req, res) => {
       };
       db.admins.push(admin);
 
-      const token = crypto.randomBytes(20).toString("hex");
-      adminTokens.set(token, {
+      const now = Date.now();
+      const token = crypto.randomBytes(32).toString("hex");
+      adminTokens.set(hashToken(token), {
         adminId: admin.id,
         username: admin.username,
         name: admin.name,
-        role: "creator",
+        role: "admin",
         collegeName: admin.collegeName,
-        createdAt: Date.now()
+        createdAt: now,
+        lastActivityAt: now,
+        expiresAt: now + SESSION_TTL_MS,
+        uaHash: getUaFingerprint(req)
       });
       saveDb();
+      setAuthCookie(res, req, COOKIE_ADMIN, token);
       json(res, 201, {
         ok: true,
         token,
-        admin: { id: admin.id, name: admin.name, username: admin.username, role: "creator", collegeName: admin.collegeName }
+        admin: { id: admin.id, name: admin.name, username: admin.username, role: "admin", collegeName: admin.collegeName }
       });
     } catch (err) {
       json(res, 400, { error: err.message });
@@ -1326,27 +2548,49 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && pathname === "/api/admin/login") {
     try {
-      const rate = checkAuthRateLimit(req, "admin_login");
+      const body = await parseJsonBody(req);
+      const username = normalizeUsername(body.username);
+      const password = requireString(body.password);
+      const rate = checkAuthRateLimit(req, "admin_login", username || "");
       if (!rate.allowed) {
         json(res, 429, { error: "Too many login attempts. Please wait a minute." });
         return;
       }
-      const body = await parseJsonBody(req);
-      const username = String(body.username || "").trim().toLowerCase();
-      const password = String(body.password || "");
-      const idx = db.admins.findIndex((a) => a.username === username);
+      if (!username || !password || !password.trim()) {
+        json(res, 400, { error: "Valid username/email and password are required." });
+        return;
+      }
+      const idx = db.admins.findIndex((a) => String(a.username || "").trim().toLowerCase() === username);
       const admin = idx >= 0 ? db.admins[idx] : null;
-      if (!admin || !verifyPassword(password, admin.salt, admin.hash)) {
-        recordAuthFailure(rate.key);
+      const valid = admin
+        ? verifyPassword(password, admin.salt, admin.hash)
+        : verifyPassword(password, DUMMY_SALT, DUMMY_HASH) && false;
+      if (!admin || !valid) {
+        recordAuthFailure(rate);
         json(res, 401, { error: "Invalid username/email or password." });
         return;
       }
-      clearAuthFailures(rate.key);
-      const role = resolveAdminRole(admin, idx);
-      const collegeName = admin.collegeName || (role === "creator" ? "App Creator" : "College Campus");
-      const token = crypto.randomBytes(20).toString("hex");
-      adminTokens.set(token, { adminId: admin.id, username: admin.username, name: admin.name, role, collegeName, createdAt: Date.now() });
+      clearAuthFailures(rate);
+      const role = "admin";
+      const collegeName = admin.collegeName || "College Campus";
+      const now = Date.now();
+      if (isSingleDeviceLoginEnabled()) {
+        revokeSessionsForAdmin(admin.id);
+      }
+      const token = crypto.randomBytes(32).toString("hex");
+      adminTokens.set(hashToken(token), {
+        adminId: admin.id,
+        username: admin.username,
+        name: admin.name,
+        role,
+        collegeName,
+        createdAt: now,
+        lastActivityAt: now,
+        expiresAt: now + SESSION_TTL_MS,
+        uaHash: getUaFingerprint(req)
+      });
       saveDb();
+      setAuthCookie(res, req, COOKIE_ADMIN, token);
       json(res, 200, {
         ok: true,
         token,
@@ -1364,52 +2608,59 @@ const server = http.createServer(async (req, res) => {
       json(res, 403, { error: "Admin login required." });
       return;
     }
+    const reqAdminId = (reqUrl.searchParams.get("adminId") || reqUrl.searchParams.get("userId") || "").trim();
+    if (reqAdminId && reqAdminId !== admin.adminId) {
+      json(res, 403, { error: "Admin ID does not match your authenticated account." });
+      return;
+    }
     json(res, 200, buildAdminDashboardPayload());
     return;
   }
 
-  // App Creator assigns a College Session Admin
+  // Admin creates another Admin account
   if (req.method === "POST" && pathname === "/api/admin/assign-admin") {
     try {
       const body = await parseJsonBody(req);
-      const currentAdmin = verifyAdmin(req, body.adminToken);
-      if (!currentAdmin) {
-        json(res, 403, { error: "Admin login required." });
+      const currentAdmin = requireAdmin(req, res, body.adminToken);
+      if (!currentAdmin) return;
+      const name = validateName(body.name, 2, 60);
+      const rawCollege = requireString(body.collegeName);
+      const collegeName = rawCollege && rawCollege.trim() ? rawCollege.trim().slice(0, 70) : "College Campus";
+      const username = normalizeUsername(body.username);
+      const passwordErr = validatePassword(body.password);
+      if (!name) {
+        json(res, 400, { error: "Name must be 2–60 characters." });
         return;
       }
-      if (currentAdmin.role !== "creator") {
-        json(res, 403, { error: "Only the App Creator can assign College Session Admins." });
+      if (!username) {
+        json(res, 400, { error: "Enter a valid username or email (3–64 characters, no spaces)." });
         return;
       }
-      const name = String(body.name || "").trim().slice(0, 60);
-      const collegeName = String(body.collegeName || "").trim().slice(0, 70) || "College Campus";
-      const username = String(body.username || "").trim().toLowerCase().slice(0, 60);
-      const password = String(body.password || "");
-      if (!name || !username || password.trim().length < 4) {
-        json(res, 400, { error: "Name, username/email, and non-blank password (4+ chars) required." });
+      if (passwordErr) {
+        json(res, 400, { error: passwordErr });
         return;
       }
-      if (db.admins.some((a) => a.username === username)) {
-        json(res, 409, { error: "Session Admin with this username already exists." });
+      if (isUsernameTaken(username)) {
+        json(res, 409, { error: "An account with this username/email already exists." });
         return;
       }
-      const { salt, hash } = hashPassword(password);
-      const newSessionAdmin = {
+      const { salt, hash } = hashPassword(body.password);
+      const newAdmin = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
         collegeName,
         username,
-        role: "session_admin",
+        role: "admin",
         salt,
         hash,
         assignedBy: currentAdmin.name,
         createdAt: Date.now()
       };
-      db.admins.push(newSessionAdmin);
+      db.admins.push(newAdmin);
       saveDb();
       json(res, 201, {
         ok: true,
-        sessionAdmin: { id: newSessionAdmin.id, name, username, collegeName, role: "session_admin" },
+        admin: { id: newAdmin.id, name, username, collegeName, role: "admin" },
         dashboard: buildAdminDashboardPayload()
       });
     } catch (err) {
@@ -1418,53 +2669,93 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // App Creator removes a College Session Admin
+  // Admin removes another Admin account (cannot delete self or last remaining admin)
   const delAdminMatch = pathname.match(/^\/api\/admin\/admins\/([a-f0-9]+)$/);
   if (req.method === "DELETE" && delAdminMatch) {
-    const currentAdmin = verifyAdmin(req);
-    if (!currentAdmin || currentAdmin.role !== "creator") {
-      json(res, 403, { error: "Only the App Creator can remove a Session Admin." });
+    const currentAdmin = requireAdmin(req, res);
+    if (!currentAdmin) return;
+    if (delAdminMatch[1] === currentAdmin.adminId) {
+      json(res, 400, { error: "You cannot delete your own active Admin account." });
       return;
     }
-    const target = db.admins.find((a) => a.id === delAdminMatch[1]);
-    if (!target || resolveAdminRole(target, db.admins.indexOf(target)) === "creator") {
-      json(res, 400, { error: "Cannot delete App Creator account." });
+    if (db.admins.length <= 1) {
+      json(res, 400, { error: "Cannot delete the only remaining Admin account." });
       return;
     }
     db.admins = db.admins.filter((a) => a.id !== delAdminMatch[1]);
+    revokeSessionsForAdmin(delAdminMatch[1]);
     saveDb();
     json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
     return;
   }
 
-  // Session Admin manages Faculties
+  // Admin manages Faculties (unique username/email + securely hashed password)
   if (req.method === "POST" && pathname === "/api/admin/faculties") {
     try {
       const body = await parseJsonBody(req);
-      const admin = requireSessionAdmin(req, res, body.adminToken);
+      const admin = requireAdmin(req, res, body.adminToken);
       if (!admin) return;
-      const name = String(body.name || "").trim().slice(0, 60);
-      const department = String(body.department || "").trim().slice(0, 50) || "General";
-      const rawCode = String(body.code || "").trim();
-      if (rawCode && !/^[A-Za-z0-9]{4,10}$/.test(rawCode)) {
-        json(res, 400, { error: "Faculty Code must be 4–10 letters or numbers." });
-        return;
+      const name = validateName(body.name, 2, 60);
+      const rawDeptId = (requireString(body.departmentId) || "").trim();
+      const rawDept = requireString(body.department);
+      let departmentId = "";
+      let department = rawDept && rawDept.trim() ? rawDept.trim().slice(0, 50) : "General";
+      if (rawDeptId) {
+        const deptObj = db.departments.find((d) => d.id === rawDeptId);
+        if (!deptObj) {
+          json(res, 404, { error: "Selected department not found." });
+          return;
+        }
+        departmentId = deptObj.id;
+        department = deptObj.name;
+      } else if (rawDept && rawDept.trim()) {
+        const q = rawDept.trim().toLowerCase();
+        const matchedDept = db.departments.find((d) => d.name.toLowerCase() === q || (d.code && d.code.toLowerCase() === q));
+        if (matchedDept) {
+          departmentId = matchedDept.id;
+          department = matchedDept.name;
+        }
       }
-      const code = rawCode || String(crypto.randomInt(1000, 10000));
+      const username = normalizeUsername(body.username);
+      const passwordErr = validatePassword(body.password);
       if (!name) {
-        json(res, 400, { error: "Faculty name is required." });
+        json(res, 400, { error: "Faculty name must be 2–60 characters." });
         return;
       }
+      if (!username) {
+        json(res, 400, { error: "Enter a valid faculty username or email (3–64 characters, no spaces)." });
+        return;
+      }
+      if (passwordErr) {
+        json(res, 400, { error: passwordErr });
+        return;
+      }
+      if (isUsernameTaken(username)) {
+        json(res, 409, { error: "An account with this username/email already exists." });
+        return;
+      }
+      const semCheck = normalizeSemester(body.semester);
+      if (!semCheck.valid) {
+        json(res, 400, { error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
+        return;
+      }
+      const { salt, hash } = hashPassword(body.password);
       const fac = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
+        departmentId,
         department,
-        code,
+        year: normalizeYear(body.year),
+        semester: semCheck.value,
+        username,
+        createdBy: admin.name,
+        salt,
+        hash,
         createdAt: Date.now()
       };
       db.faculties.push(fac);
       saveDb();
-      json(res, 201, { ok: true, faculty: fac, dashboard: buildAdminDashboardPayload() });
+      json(res, 201, { ok: true, faculty: sanitizeFaculty(fac), dashboard: buildAdminDashboardPayload() });
     } catch (err) {
       json(res, 400, { error: err.message });
     }
@@ -1472,27 +2763,147 @@ const server = http.createServer(async (req, res) => {
   }
 
   const delFacMatch = pathname.match(/^\/api\/admin\/faculties\/([a-f0-9]+)$/);
+  if ((req.method === "PUT" || req.method === "PATCH") && delFacMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const target = db.faculties.find((f) => f.id === delFacMatch[1]);
+      if (!target) {
+        json(res, 404, { error: "Faculty not found." });
+        return;
+      }
+      if (body.name !== undefined) {
+        const nextName = validateName(body.name, 2, 60);
+        if (!nextName) {
+          json(res, 400, { error: "Faculty name must be 2–60 characters." });
+          return;
+        }
+        target.name = nextName;
+      }
+      let usernameChanged = false;
+      if (body.username !== undefined) {
+        const nextUser = normalizeUsername(body.username);
+        if (!nextUser) {
+          json(res, 400, { error: "Enter a valid faculty username or email (3–64 characters, no spaces)." });
+          return;
+        }
+        if (isUsernameTaken(nextUser, target.id)) {
+          json(res, 409, { error: "An account with this username/email already exists." });
+          return;
+        }
+        usernameChanged = target.username !== nextUser;
+        target.username = nextUser;
+      }
+      if (body.departmentId !== undefined) {
+        const nextDeptId = (requireString(body.departmentId) || "").trim();
+        if (nextDeptId) {
+          const deptObj = db.departments.find((d) => d.id === nextDeptId);
+          if (!deptObj) {
+            json(res, 404, { error: "Selected department not found." });
+            return;
+          }
+          target.departmentId = deptObj.id;
+          target.department = deptObj.name;
+        } else {
+          target.departmentId = "";
+          if (body.department !== undefined) {
+            const rawD = requireString(body.department);
+            target.department = rawD && rawD.trim() ? rawD.trim().slice(0, 50) : "General";
+          } else {
+            target.department = "General";
+          }
+        }
+      } else if (body.department !== undefined) {
+        const rawD = requireString(body.department);
+        const textDept = rawD && rawD.trim() ? rawD.trim().slice(0, 50) : "General";
+        const matched = db.departments.find((d) => d.name.toLowerCase() === textDept.toLowerCase() || (d.code && d.code.toLowerCase() === textDept.toLowerCase()));
+        target.departmentId = matched ? matched.id : "";
+        target.department = matched ? matched.name : textDept;
+      }
+
+      if (body.year !== undefined) {
+        target.year = normalizeYear(body.year);
+      }
+
+      if (body.semester !== undefined) {
+        const semCheck = normalizeSemester(body.semester);
+        if (!semCheck.valid) {
+          json(res, 400, { error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
+          return;
+        }
+        target.semester = semCheck.value;
+      }
+
+      let passwordChanged = false;
+      if (body.password !== undefined && String(body.password).length > 0) {
+        const passwordErr = validatePassword(body.password);
+        if (passwordErr) {
+          json(res, 400, { error: passwordErr });
+          return;
+        }
+        const { salt, hash } = hashPassword(body.password);
+        target.salt = salt;
+        target.hash = hash;
+        passwordChanged = true;
+      }
+
+      target.updatedAt = Date.now();
+      target.updatedBy = admin.name;
+
+      for (const cls of db.classes) {
+        if (cls.facultyId === target.id) cls.facultyName = target.name;
+      }
+      for (const r of rooms.values()) {
+        if (r.facultyId === target.id) r.facultyName = target.name;
+      }
+
+      if (passwordChanged || usernameChanged) {
+        revokeSessionsForFaculty(target.id);
+      } else {
+        for (const meta of facultyTokens.values()) {
+          if (meta.facultyId === target.id) {
+            meta.name = target.name;
+            meta.username = target.username;
+          }
+        }
+      }
+
+      saveDb();
+      json(res, 200, { ok: true, faculty: sanitizeFaculty(target), dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
   if (req.method === "DELETE" && delFacMatch) {
-    const admin = requireSessionAdmin(req, res);
+    const admin = requireAdmin(req, res);
     if (!admin) return;
     db.faculties = db.faculties.filter((f) => f.id !== delFacMatch[1]);
+    revokeSessionsForFaculty(delFacMatch[1]);
     saveDb();
     json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
     return;
   }
 
-  // Session Admin creates a Session (creates live Room + links Faculty & Students)
+  // Admin creates a Session (creates live Room + assigns registered Faculty)
   if (req.method === "POST" && pathname === "/api/admin/classes") {
     try {
       const body = await parseJsonBody(req);
-      const admin = requireSessionAdmin(req, res, body.adminToken);
+      const admin = requireAdmin(req, res, body.adminToken);
       if (!admin) return;
-      const name = String(body.name || "").trim().slice(0, 70);
+      const name = validateName(body.name, 2, 70);
       if (!name) {
-        json(res, 400, { error: "Session name is required (e.g. CSD-301 DBMS)." });
+        json(res, 400, { error: "Session name must be 2–70 characters (e.g. CSD-301 DBMS)." });
         return;
       }
-      let roomCode = String(body.roomCode || "").trim().toUpperCase();
+      const rawRoomCode = body.roomCode === undefined ? "" : requireString(body.roomCode);
+      if (rawRoomCode === null) {
+        json(res, 400, { error: "Invalid room code." });
+        return;
+      }
+      let roomCode = rawRoomCode.trim().toUpperCase();
       if (!roomCode) {
         roomCode = randomRoomCode();
         while (rooms.has(roomCode)) roomCode = randomRoomCode();
@@ -1504,34 +2915,37 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const facultyId = String(body.facultyId || "").trim();
-      const matchedFac = db.faculties.find((f) => f.id === facultyId);
-      const rawFacCode = String(body.facultyCode || "").trim();
-      if (rawFacCode && !/^[A-Za-z0-9]{4,10}$/.test(rawFacCode)) {
-        json(res, 400, { error: "Custom Faculty Code must be 4–10 letters or numbers." });
+      const facultyId = requireString(body.facultyId)?.trim() || "";
+      if (!facultyId) {
+        json(res, 400, { error: "Select an assigned Faculty account for this session." });
         return;
       }
-      const facultyCode = rawFacCode || (matchedFac ? matchedFac.code : defaultFacultyCode());
-      const facultyName = matchedFac ? matchedFac.name : (String(body.facultyName || "").trim() || "Assigned Faculty");
+      const matchedFac = db.faculties.find((f) => f.id === facultyId);
+      if (!matchedFac) {
+        json(res, 404, { error: "Selected Faculty account was not found." });
+        return;
+      }
 
       const cls = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
         roomCode,
-        facultyId: matchedFac ? matchedFac.id : null,
-        facultyName,
-        facultyCode,
+        facultyId: matchedFac.id,
+        facultyName: matchedFac.name,
         active: true,
         createdBy: admin.name,
         createdAt: Date.now()
       };
       db.classes.unshift(cls);
+      rooms.set(roomCode, createRoomState(roomCode, matchedFac.id, name, matchedFac.name));
+      defaultRoomCode = roomCode;
       saveDb();
 
-      rooms.set(roomCode, createRoomState(roomCode, facultyCode, name, facultyName));
-      defaultRoomCode = roomCode;
-
-      json(res, 201, { ok: true, classSession: cls, dashboard: buildAdminDashboardPayload() });
+      json(res, 201, {
+        ok: true,
+        classSession: { ...cls, connectedCount: 0, studentCount: 0 },
+        dashboard: buildAdminDashboardPayload()
+      });
     } catch (err) {
       json(res, 400, { error: err.message });
     }
@@ -1540,19 +2954,19 @@ const server = http.createServer(async (req, res) => {
 
   const delClassMatch = pathname.match(/^\/api\/admin\/classes\/([A-Z0-9]+)$/);
   if (req.method === "DELETE" && delClassMatch) {
-    const admin = requireSessionAdmin(req, res);
+    const admin = requireAdmin(req, res);
     if (!admin) return;
     const code = delClassMatch[1];
     const doomed = rooms.get(code);
     if (doomed) {
-      closeRoomForStudents(doomed, "This session was closed by the Session Admin.");
+      closeRoomForStudents(doomed, "This session was closed by the Admin.");
     }
     db.classes = db.classes.filter((c) => c.roomCode !== code);
     rooms.delete(code);
     if (defaultRoomCode === code) {
       defaultRoomCode = db.classes[0]?.roomCode || randomRoomCode();
       if (!rooms.has(defaultRoomCode)) {
-        rooms.set(defaultRoomCode, createRoomState(defaultRoomCode, defaultFacultyCode(), "Live Lecture"));
+        rooms.set(defaultRoomCode, createRoomState(defaultRoomCode, null, "Live Lecture"));
       }
     }
     saveDb();
@@ -1560,51 +2974,1341 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Session Admin manages Students
-  if (req.method === "POST" && pathname === "/api/admin/students") {
+  // Admin CRUD for Departments & Sections (inside Admin -> Students Info)
+  if (req.method === "POST" && pathname === "/api/admin/departments") {
     try {
       const body = await parseJsonBody(req);
-      const admin = requireSessionAdmin(req, res, body.adminToken);
+      const admin = requireAdmin(req, res, body.adminToken);
       if (!admin) return;
-      const rollNo = normalizeRollNo(body.rollNo);
-      const name = String(body.name || "").trim().slice(0, 60) || "Student";
-      const roomCode = String(body.roomCode || defaultRoomCode).trim().toUpperCase();
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Enter a valid Roll No (e.g. 23CSD041)." });
+      const name = validateName(body.name, 2, 60);
+      const code = (requireString(body.code) || "").trim().toUpperCase().slice(0, 16);
+      if (!name) {
+        json(res, 400, { error: "Department name must be 2–60 characters." });
         return;
       }
-      if (!db.students.some((s) => s.rollNo === rollNo && s.roomCode === roomCode)) {
-        db.students.push({
-          id: crypto.randomBytes(6).toString("hex"),
-          rollNo,
-          name,
-          roomCode,
-          createdAt: Date.now()
-        });
-        saveDb();
+      if (db.departments.some((d) => d.name.toLowerCase() === name.toLowerCase() || (code && d.code && d.code.toUpperCase() === code))) {
+        json(res, 409, { error: "A department with this name or code already exists." });
+        return;
       }
-      json(res, 201, { ok: true, dashboard: buildAdminDashboardPayload() });
+      const department = {
+        id: crypto.randomBytes(6).toString("hex"),
+        name,
+        code,
+        createdBy: admin.name,
+        createdAt: Date.now()
+      };
+      db.departments.push(department);
+      saveDb();
+      json(res, 201, { ok: true, department, dashboard: buildAdminDashboardPayload() });
     } catch (err) {
       json(res, 400, { error: err.message });
     }
     return;
   }
 
-  const delStuMatch = pathname.match(/^\/api\/admin\/students\/([a-f0-9]+)$/);
-  if (req.method === "DELETE" && delStuMatch) {
-    const admin = requireSessionAdmin(req, res);
+  const deptMatch = pathname.match(/^\/api\/admin\/departments\/([a-f0-9]+)$/);
+  if (req.method === "PUT" && deptMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const dept = db.departments.find((d) => d.id === deptMatch[1]);
+      if (!dept) {
+        json(res, 404, { error: "Department not found." });
+        return;
+      }
+      const name = body.name !== undefined ? validateName(body.name, 2, 60) : dept.name;
+      const code = body.code !== undefined ? (requireString(body.code) || "").trim().toUpperCase().slice(0, 16) : (dept.code || "");
+      if (!name) {
+        json(res, 400, { error: "Department name must be 2–60 characters." });
+        return;
+      }
+      if (db.departments.some((d) => d.id !== dept.id && (d.name.toLowerCase() === name.toLowerCase() || (code && d.code && d.code.toUpperCase() === code)))) {
+        json(res, 409, { error: "Another department with this name or code already exists." });
+        return;
+      }
+      dept.name = name;
+      dept.code = code;
+      for (const f of db.faculties) {
+        if (f.departmentId === dept.id) f.department = dept.name;
+      }
+      saveDb();
+      json(res, 200, { ok: true, department: dept, dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "DELETE" && deptMatch) {
+    const admin = requireAdmin(req, res);
     if (!admin) return;
-    db.students = db.students.filter((s) => s.id !== delStuMatch[1]);
+    const dept = db.departments.find((d) => d.id === deptMatch[1]);
+    if (!dept) {
+      json(res, 404, { error: "Department not found." });
+      return;
+    }
+    db.departments = db.departments.filter((d) => d.id !== dept.id);
+    db.sections = db.sections.filter((s) => s.departmentId !== dept.id);
+    for (const stu of db.students) {
+      if (stu.departmentId === dept.id) {
+        stu.departmentId = "";
+        stu.sectionId = "";
+      }
+    }
+    for (const f of db.faculties) {
+      if (f.departmentId === dept.id) {
+        f.departmentId = "";
+      }
+    }
     saveDb();
     json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
     return;
   }
 
-  // ==================== STUDENT & FACULTY CLASSROOM API ====================
-  if (req.method === "POST" && pathname === "/api/student/enter") {
+  if (req.method === "POST" && pathname === "/api/admin/sections") {
     try {
       const body = await parseJsonBody(req);
-      const room = getRoom(body.roomCode || defaultRoomCode);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const departmentId = (requireString(body.departmentId) || "").trim();
+      const dept = db.departments.find((d) => d.id === departmentId);
+      if (!dept) {
+        json(res, 404, { error: "Department not found." });
+        return;
+      }
+      const name = validateName(body.name, 1, 40);
+      if (!name) {
+        json(res, 400, { error: "Section name must be 1–40 characters." });
+        return;
+      }
+      const year = normalizeYear(body.year);
+      const semCheck = normalizeSemester(body.semester);
+      if (!semCheck.valid) {
+        json(res, 400, { error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
+        return;
+      }
+      const semester = semCheck.value;
+      if (db.sections.some((s) =>
+        s.departmentId === dept.id &&
+        s.name.toLowerCase() === name.toLowerCase() &&
+        normalizeYear(s.year || "").toLowerCase() === year.toLowerCase() &&
+        normalizeSemester(s.semester || "").value.toLowerCase() === semester.toLowerCase()
+      )) {
+        json(res, 409, { error: "This section already exists in the selected department." });
+        return;
+      }
+      const section = {
+        id: crypto.randomBytes(6).toString("hex"),
+        departmentId: dept.id,
+        name,
+        year,
+        semester,
+        createdBy: admin.name,
+        createdAt: Date.now()
+      };
+      db.sections.push(section);
+      saveDb();
+      json(res, 201, { ok: true, section, dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  const secMatch = pathname.match(/^\/api\/admin\/sections\/([a-f0-9]+)$/);
+  if (req.method === "PUT" && secMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const sec = db.sections.find((s) => s.id === secMatch[1]);
+      if (!sec) {
+        json(res, 404, { error: "Section not found." });
+        return;
+      }
+      const name = body.name !== undefined ? validateName(body.name, 1, 40) : sec.name;
+      if (!name) {
+        json(res, 400, { error: "Section name must be 1–40 characters." });
+        return;
+      }
+      const nextYear = body.year !== undefined ? normalizeYear(body.year) : normalizeYear(sec.year || "");
+      let nextSemester = normalizeSemester(sec.semester || "").value;
+      if (body.semester !== undefined) {
+        const semCheck = normalizeSemester(body.semester);
+        if (!semCheck.valid) {
+          json(res, 400, { error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
+          return;
+        }
+        nextSemester = semCheck.value;
+      }
+      if (db.sections.some((s) =>
+        s.id !== sec.id &&
+        s.departmentId === sec.departmentId &&
+        s.name.toLowerCase() === name.toLowerCase() &&
+        normalizeYear(s.year || "").toLowerCase() === nextYear.toLowerCase() &&
+        normalizeSemester(s.semester || "").value.toLowerCase() === nextSemester.toLowerCase()
+      )) {
+        json(res, 409, { error: "Another section with this name exists in the department." });
+        return;
+      }
+      sec.name = name;
+      sec.year = nextYear;
+      sec.semester = nextSemester;
+      if (body.semester !== undefined) {
+        for (const stu of db.students) {
+          if (stu.sectionId === sec.id) {
+            stu.semester = nextSemester;
+          }
+        }
+      }
+      saveDb();
+      json(res, 200, { ok: true, section: sec, dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "DELETE" && secMatch) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const sec = db.sections.find((s) => s.id === secMatch[1]);
+    if (!sec) {
+      json(res, 404, { error: "Section not found." });
+      return;
+    }
+    db.sections = db.sections.filter((s) => s.id !== sec.id);
+    for (const stu of db.students) {
+      if (stu.sectionId === sec.id) {
+        stu.sectionId = "";
+      }
+    }
+    saveDb();
+    json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
+    return;
+  }
+
+  // Admin registers Students (unique rollNo + unique username/email + hashed password)
+  if (req.method === "POST" && pathname === "/api/admin/students") {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const roomCode = body.roomCode !== undefined
+        ? (requireString(body.roomCode) || "").trim().toUpperCase()
+        : "";
+      const result = createStudentAccount({
+        rawRoll: requireString(body.rollNo),
+        rawName: body.name,
+        rawUsername: body.username,
+        rawPassword: body.password,
+        roomCode,
+        departmentId: (requireString(body.departmentId) || "").trim(),
+        sectionId: (requireString(body.sectionId) || "").trim(),
+        year: body.year !== undefined ? String(body.year) : "",
+        semester: body.semester !== undefined ? String(body.semester) : "",
+        createdBy: admin.name,
+        createdByRole: "Admin"
+      });
+      if (result.error) {
+        json(res, result.status, { error: result.error });
+        return;
+      }
+      saveDb();
+      const targetRoom = roomCode ? getRoom(roomCode) : null;
+      if (targetRoom) {
+        broadcastSnapshot(targetRoom);
+        broadcast(targetRoom, "presence", (_cid, fac) => buildPresencePayload(targetRoom, fac));
+      }
+      json(res, 201, { ok: true, student: sanitizeStudent(result.student), dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Admin updates a Student's details (name, username, password, rollNo, departmentId, sectionId, roomCode)
+  const stuItemMatch = pathname.match(/^\/api\/admin\/students\/([a-f0-9]+)$/);
+  if ((req.method === "PUT" || req.method === "PATCH") && stuItemMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const target = db.students.find((s) => s.id === stuItemMatch[1]);
+      if (!target) {
+        json(res, 404, { error: "Student not found." });
+        return;
+      }
+
+      if (body.name !== undefined) {
+        const nextName = validateName(body.name, 2, 60);
+        if (!nextName) {
+          json(res, 400, { error: "Student name must be 2–60 characters." });
+          return;
+        }
+        target.name = nextName;
+      }
+
+      let usernameChanged = false;
+      if (body.username !== undefined) {
+        const nextUser = normalizeUsername(body.username);
+        if (!nextUser) {
+          json(res, 400, { error: "Enter a valid student username or email (3–64 characters, no spaces)." });
+          return;
+        }
+        if (isUsernameTaken(nextUser, target.id)) {
+          json(res, 409, { error: "An account with this username/email already exists." });
+          return;
+        }
+        usernameChanged = target.username !== nextUser;
+        target.username = nextUser;
+      }
+
+      if (body.rollNo !== undefined) {
+        const nextRoll = normalizeRollNo(requireString(body.rollNo));
+        if (!isValidRollNo(nextRoll)) {
+          json(res, 400, { error: "Enter a valid Roll No (2–20 letters/numbers, e.g. 23CSD041)." });
+          return;
+        }
+        if (db.students.some((s) => s.id !== target.id && s.rollNo === nextRoll)) {
+          json(res, 409, { error: `Student with Roll No ${nextRoll} is already registered.` });
+          return;
+        }
+        target.rollNo = nextRoll;
+      }
+
+      if (body.roomCode !== undefined) {
+        const nextRoom = (requireString(body.roomCode) || "").trim().toUpperCase();
+        if (nextRoom && !getRoom(nextRoom)) {
+          json(res, 404, { error: "Assigned session room not found." });
+          return;
+        }
+        target.roomCode = nextRoom;
+      }
+
+      if (body.sectionId !== undefined || body.departmentId !== undefined) {
+        const nextSecId = body.sectionId !== undefined ? (requireString(body.sectionId) || "").trim() : (target.sectionId || "");
+        let nextDeptId = body.departmentId !== undefined ? (requireString(body.departmentId) || "").trim() : (target.departmentId || "");
+        if (nextSecId) {
+          const sec = db.sections.find((x) => x.id === nextSecId);
+          if (!sec) {
+            json(res, 404, { error: "Selected section not found." });
+            return;
+          }
+          nextDeptId = sec.departmentId;
+        } else if (nextDeptId && !db.departments.some((d) => d.id === nextDeptId)) {
+          json(res, 404, { error: "Selected department not found." });
+          return;
+        }
+        target.departmentId = nextDeptId;
+        target.sectionId = nextSecId;
+      }
+
+      if (body.year !== undefined) {
+        target.year = normalizeYear(body.year);
+      }
+
+      if (body.semester !== undefined) {
+        const semCheck = normalizeSemester(body.semester);
+        if (!semCheck.valid) {
+          json(res, 400, { error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
+          return;
+        }
+        target.semester = semCheck.value;
+      }
+
+      let passwordChanged = false;
+      if (body.password !== undefined && String(body.password).length > 0) {
+        const passwordErr = validatePassword(body.password);
+        if (passwordErr) {
+          json(res, 400, { error: passwordErr });
+          return;
+        }
+        const { salt, hash } = hashPassword(body.password);
+        target.salt = salt;
+        target.hash = hash;
+        target.passwordUpdatedAt = Date.now();
+        target.passwordUpdatedBy = admin.name;
+        passwordChanged = true;
+      }
+
+      target.updatedAt = Date.now();
+      target.updatedBy = admin.name;
+
+      // Update active session tokens metadata (or revoke if password/username changed)
+      if (passwordChanged || usernameChanged) {
+        revokeSessionsForStudent(target.id);
+        for (const reqItem of db.passwordResetRequests) {
+          if (reqItem.studentId === target.id && reqItem.status === "pending") {
+            reqItem.status = "resolved";
+            reqItem.resolvedAt = Date.now();
+            reqItem.resolvedBy = admin.name;
+          }
+        }
+      } else {
+        for (const meta of studentTokens.values()) {
+          if (meta.studentId === target.id) {
+            meta.name = target.name;
+            meta.username = target.username;
+            meta.rollNo = target.rollNo;
+          }
+        }
+      }
+
+      saveDb();
+      json(res, 200, { ok: true, student: sanitizeStudent(target), dashboard: buildAdminDashboardPayload(admin.adminId) });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Admin deletes a Student from the database
+  const delStuMatch = pathname.match(/^\/api\/admin\/students\/([a-f0-9]+)$/);
+  if (req.method === "DELETE" && delStuMatch) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const target = db.students.find((s) => s.id === delStuMatch[1]);
+    if (!target) {
+      json(res, 404, { error: "Student not found." });
+      return;
+    }
+    db.students = db.students.filter((s) => s.id !== target.id);
+    db.passwordResetRequests = db.passwordResetRequests.filter((r) => r.studentId !== target.id);
+    revokeSessionsForStudent(target.id);
+    for (const r of rooms.values()) {
+      for (const [clientRes, meta] of r.clients.entries()) {
+        if (!meta.isFaculty && meta.rollNo === target.rollNo) {
+          try {
+            sendSse(clientRes, "kicked", {
+              rollNo: target.rollNo,
+              reason: "Your student account was deleted by an Admin."
+            });
+            clientRes.end();
+          } catch (_) {}
+          r.clients.delete(clientRes);
+        }
+      }
+      if (r.pollPresence) r.pollPresence.delete(target.id);
+      r.items = r.items.filter((it) => it.rollNo !== target.rollNo);
+    }
+    saveDb();
+    json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
+    return;
+  }
+
+  // Admin resets / changes a Student's password and resolves pending reset notifications
+  const resetStuPassMatch = pathname.match(/^\/api\/admin\/students\/([a-f0-9]+)\/reset-password$/);
+  if (req.method === "POST" && resetStuPassMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const target = db.students.find((s) => s.id === resetStuPassMatch[1]);
+      if (!target) {
+        json(res, 404, { error: "Student not found." });
+        return;
+      }
+      const passwordErr = validatePassword(body.newPassword);
+      if (passwordErr) {
+        json(res, 400, { error: passwordErr });
+        return;
+      }
+      const { salt, hash } = hashPassword(body.newPassword);
+      target.salt = salt;
+      target.hash = hash;
+      target.passwordUpdatedAt = Date.now();
+      target.passwordUpdatedBy = admin.name;
+      revokeSessionsForStudent(target.id);
+      const now = Date.now();
+      for (const reqItem of db.passwordResetRequests) {
+        if (reqItem.studentId === target.id && reqItem.status === "pending") {
+          reqItem.status = "resolved";
+          reqItem.resolvedAt = now;
+          reqItem.resolvedBy = admin.name;
+        }
+      }
+      saveDb();
+      json(res, 200, { ok: true, student: sanitizeStudent(target), dashboard: buildAdminDashboardPayload(admin.adminId) });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Admin Campus Mail: View Inbox & Sent History
+  if (req.method === "GET" && pathname === "/api/admin/mail") {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    json(res, 200, { ok: true, ...buildAdminMailPayload(admin.adminId) });
+    return;
+  }
+
+  // Admin Campus Mail: Send mail to All Students, a Group (Dept/Year/Sem/Section), or Particular Student(s)
+  if (req.method === "POST" && pathname === "/api/admin/mail") {
+    try {
+      const body = await parseJsonBody(req, 64 * 1024);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const scope = String(body.scope || "all").trim().toLowerCase();
+      if (!["all", "group", "selected"].includes(scope)) {
+        json(res, 400, { error: "Invalid mail recipient scope." });
+        return;
+      }
+      const subject = validateName(body.subject, 2, 140);
+      if (!subject) {
+        json(res, 400, { error: "Mail subject must be 2–140 characters." });
+        return;
+      }
+      const rawBody = requireString(body.body);
+      const mailBody = rawBody ? rawBody.trim().slice(0, 4000) : "";
+      if (mailBody.length < 2) {
+        json(res, 400, { error: "Mail message must be at least 2 characters." });
+        return;
+      }
+
+      let targets = [];
+      let groupLabel = "";
+      let recipientLabels = [];
+
+      if (scope === "all") {
+        targets = db.students.slice();
+        if (targets.length === 0) {
+          json(res, 400, { error: "No students registered yet to receive mail." });
+          return;
+        }
+        groupLabel = `All Students (${targets.length})`;
+        recipientLabels = [groupLabel];
+      } else if (scope === "group") {
+        const deptId = (requireString(body.departmentId) || "").trim();
+        const sectionId = (requireString(body.sectionId) || "").trim();
+        const yearFilter = body.year !== undefined && String(body.year).trim() ? normalizeYear(body.year) : "";
+        let semFilter = "";
+        if (body.semester !== undefined && String(body.semester).trim()) {
+          const semCheck = normalizeSemester(body.semester);
+          if (!semCheck.valid) {
+            json(res, 400, { error: "Semester filter must be 1 or 2." });
+            return;
+          }
+          semFilter = semCheck.value;
+        }
+        if (!deptId && !sectionId && !yearFilter && !semFilter) {
+          json(res, 400, { error: "Select at least one group filter (Department, Year, Semester, or Section)." });
+          return;
+        }
+        targets = db.students.filter((stu) => {
+          const eff = getStudentEffectiveMeta(stu);
+          if (deptId && stu.departmentId !== deptId) return false;
+          if (sectionId && stu.sectionId !== sectionId) return false;
+          if (yearFilter && eff.year.toLowerCase() !== yearFilter.toLowerCase()) return false;
+          if (semFilter && eff.semester.toLowerCase() !== semFilter.toLowerCase()) return false;
+          return true;
+        });
+        if (targets.length === 0) {
+          json(res, 400, { error: "No students matched the selected group filters." });
+          return;
+        }
+        const parts = [];
+        if (deptId) {
+          const dObj = db.departments.find((d) => d.id === deptId);
+          if (dObj) parts.push(dObj.name);
+        }
+        if (yearFilter) parts.push(yearFilter);
+        if (semFilter) parts.push(semFilter);
+        if (sectionId) {
+          const sObj = db.sections.find((s) => s.id === sectionId);
+          if (sObj) parts.push(sObj.name);
+        }
+        groupLabel = `${parts.join(" · ") || "Filtered Group"} (${targets.length})`;
+        recipientLabels = [groupLabel];
+      } else {
+        const rawIds = Array.isArray(body.studentIds) ? body.studentIds.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        const rawRolls = Array.isArray(body.rollNos) ? body.rollNos.map((x) => normalizeRollNo(x)).filter(Boolean) : [];
+        const idSet = new Set(rawIds);
+        const rollSet = new Set(rawRolls);
+        targets = db.students.filter((stu) => idSet.has(stu.id) || rollSet.has(stu.rollNo));
+        if (targets.length === 0) {
+          json(res, 400, { error: "Select at least one student recipient." });
+          return;
+        }
+        recipientLabels = targets.slice(0, 6).map((s) => `${s.rollNo} · ${s.name}`);
+        if (targets.length > 6) {
+          recipientLabels.push(`+${targets.length - 6} more`);
+        }
+      }
+
+      const smtpSummary = await sendSmtpMailIfConfigured({
+        recipients: targets.map((s) => s.username),
+        subject,
+        body: mailBody,
+        replyTo: admin.username
+      });
+
+      const mailEntry = {
+        id: crypto.randomBytes(6).toString("hex"),
+        direction: "admin_to_student",
+        senderRole: "admin",
+        senderId: admin.adminId,
+        senderName: admin.name,
+        senderUsername: admin.username,
+        senderRollNo: "",
+        scope,
+        groupLabel,
+        recipientIds: targets.map((s) => s.id),
+        recipientLabels,
+        subject,
+        body: mailBody,
+        readBy: [],
+        smtpSummary,
+        createdAt: Date.now()
+      };
+      db.mails.unshift(mailEntry);
+      if (db.mails.length > 500) db.mails.length = 500;
+      saveDb();
+
+      json(res, 201, {
+        ok: true,
+        mail: mailEntry,
+        recipientCount: targets.length,
+        smtpSummary,
+        mailData: buildAdminMailPayload(admin.adminId)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  const admMailReadMatch = pathname.match(/^\/api\/admin\/mail\/([a-f0-9]+)\/read$/);
+  if (req.method === "POST" && admMailReadMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const mail = db.mails.find((m) => m.id === admMailReadMatch[1] && m.direction === "student_to_admin");
+      if (!mail) {
+        json(res, 404, { error: "Mail not found." });
+        return;
+      }
+      if (!Array.isArray(mail.readBy)) mail.readBy = [];
+      if (!mail.readBy.includes(admin.adminId)) {
+        mail.readBy.push(admin.adminId);
+        saveDb();
+      }
+      json(res, 200, { ok: true, mailData: buildAdminMailPayload(admin.adminId) });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Admin SmartDataExtractor: Extract & Clean from File / Photo / PDF / Text
+  if (req.method === "POST" && pathname === "/api/admin/extract") {
+    try {
+      const body = await parseJsonBody(req, 12 * 1024 * 1024);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+
+      const extractorUploads = path.join(__dirname, "SmartDataExtractor", "uploads");
+      fs.mkdirSync(extractorUploads, { recursive: true });
+
+      const rawText = typeof body.rawText === "string" ? body.rawText.trim() : "";
+      const rawFileName = typeof body.fileName === "string" ? path.basename(body.fileName) : "";
+      const dataBase64 = typeof body.dataBase64 === "string" ? body.dataBase64.trim() : "";
+      let savedPath = "";
+      let safeFileName = rawFileName || "pasted_text.txt";
+
+      if (dataBase64) {
+        const commaIdx = dataBase64.indexOf(",");
+        const base64Body = commaIdx >= 0 ? dataBase64.slice(commaIdx + 1) : dataBase64;
+        const buf = Buffer.from(base64Body, "base64");
+        if (!buf.length) {
+          json(res, 400, { error: "Uploaded file is empty." });
+          return;
+        }
+        if (buf.length > 10 * 1024 * 1024) {
+          json(res, 400, { error: "Uploaded file exceeds 10 MB limit." });
+          return;
+        }
+        const cleanedName = (rawFileName || "upload.dat").replace(/[^A-Za-z0-9._-]+/g, "_");
+        safeFileName = cleanedName;
+        savedPath = path.join(extractorUploads, `${crypto.randomBytes(6).toString("hex")}_${cleanedName}`);
+        fs.writeFileSync(savedPath, buf);
+      } else if (!rawText) {
+        json(res, 400, { error: "Upload a file or photo, or paste text to extract." });
+        return;
+      }
+
+      const cliPayload = {
+        filePath: savedPath,
+        fileName: safeFileName,
+        rawText,
+        targetType: typeof body.targetType === "string" ? body.targetType : "auto",
+        autoFillCredentials: body.autoFillCredentials !== false,
+        useAi: body.useAi !== false,
+        defaultDepartment: typeof body.defaultDepartment === "string" ? body.defaultDepartment.trim() : "",
+        defaultYear: typeof body.defaultYear === "string" ? body.defaultYear.trim() : "",
+        defaultSemester: typeof body.defaultSemester === "string" ? body.defaultSemester.trim() : "",
+        existingRolls: db.students.map((s) => s.rollNo),
+        existingUsernames: [
+          ...db.admins.map((a) => a.username),
+          ...db.faculties.map((f) => f.username),
+          ...db.students.map((s) => s.username)
+        ]
+      };
+
+      const cliScript = path.join(__dirname, "SmartDataExtractor", "backend", "cli_extract.py");
+      const pythonBin = process.env.PYTHON_BIN || "python";
+      let cliOut;
+      try {
+        cliOut = await new Promise((resolve, reject) => {
+          const proc = spawn(pythonBin, [cliScript], {
+            cwd: __dirname,
+            env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+            stdio: ["pipe", "pipe", "pipe"]
+          });
+          let stdout = "";
+          let stderr = "";
+          const timer = setTimeout(() => {
+            try { proc.kill(); } catch (_) {}
+            reject(new Error("Extraction timed out."));
+          }, 45000);
+          proc.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+          proc.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+          proc.on("error", () => {
+            clearTimeout(timer);
+            reject(new Error("Extractor process failed to start."));
+          });
+          proc.on("close", (code) => {
+            clearTimeout(timer);
+            try {
+              const parsed = JSON.parse(stdout.trim());
+              if (!parsed.ok && code !== 0) {
+                reject(new Error(parsed.error || "Extraction failed."));
+              } else {
+                resolve(parsed);
+              }
+            } catch (_) {
+              if (stderr.trim()) console.error("[Extractor stderr]", stderr.trim().slice(0, 300));
+              reject(new Error("Could not extract structured data from the provided input."));
+            }
+          });
+          proc.stdin.write(JSON.stringify(cliPayload));
+          proc.stdin.end();
+        });
+      } finally {
+        if (savedPath) {
+          try { fs.unlinkSync(savedPath); } catch (_) {}
+        }
+      }
+
+      if (!cliOut.ok) {
+        json(res, 400, { error: cliOut.error || "Could not extract structured data." });
+        return;
+      }
+
+      const outFiles = cliOut.output_files || {};
+      json(res, 200, {
+        ...cliOut,
+        output_files: {
+          json: outFiles.json ? `/api/admin/extractor-outputs/${encodeURIComponent(outFiles.json)}` : "",
+          csv: outFiles.csv ? `/api/admin/extractor-outputs/${encodeURIComponent(outFiles.csv)}` : ""
+        }
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Admin downloads cleaned extractor output artifact
+  const extOutMatch = pathname.match(/^\/api\/admin\/extractor-outputs\/([A-Za-z0-9._-]+)$/);
+  if (req.method === "GET" && extOutMatch) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const outDir = path.resolve(__dirname, "SmartDataExtractor", "outputs");
+    const targetFile = path.resolve(outDir, path.basename(extOutMatch[1]));
+    if (!targetFile.startsWith(outDir) || !fs.existsSync(targetFile)) {
+      json(res, 404, { error: "Output file not found." });
+      return;
+    }
+    const ext = path.extname(targetFile).toLowerCase();
+    const safeOutName = sanitizeFileName(path.basename(targetFile));
+    res.writeHead(200, {
+      "Content-Type": ext === ".json" ? "application/json; charset=utf-8" : "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${safeOutName}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store"
+    });
+    fs.createReadStream(targetFile).pipe(res);
+    return;
+  }
+
+  // Admin commits reviewed/cleaned Student & Faculty rows into Spot's Students/Faculties database
+  if (req.method === "POST" && pathname === "/api/admin/import-records") {
+    try {
+      const body = await parseJsonBody(req, 5 * 1024 * 1024);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      if (!Array.isArray(body.records) || body.records.length === 0) {
+        json(res, 400, { error: "No extracted records provided to save." });
+        return;
+      }
+
+      const fallbackDept = typeof body.defaultDepartment === "string" ? body.defaultDepartment.trim() : "";
+      const fallbackSec = typeof body.defaultSection === "string" ? body.defaultSection.trim() : "";
+      const fallbackYear = normalizeYear(typeof body.defaultYear === "string" ? body.defaultYear : "");
+      const fallbackSemCheck = normalizeSemester(typeof body.defaultSemester === "string" ? body.defaultSemester : "");
+      if (!fallbackSemCheck.valid) {
+        json(res, 400, { error: "Default Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
+        return;
+      }
+      const fallbackSemester = fallbackSemCheck.value;
+
+      const ensureDeptAndSec = (deptNameRaw, secNameRaw, yearRaw, semRaw) => {
+        const deptName = (deptNameRaw || "").trim();
+        const secName = (secNameRaw || "").trim();
+        const yearVal = normalizeYear(yearRaw);
+        const semVal = normalizeSemester(semRaw).value;
+        let deptId = "";
+        let secId = "";
+        if (deptName && deptName.toLowerCase() !== "general") {
+          let dept = db.departments.find(
+            (d) => d.name.toLowerCase() === deptName.toLowerCase() || (d.code && d.code.toLowerCase() === deptName.toLowerCase())
+          );
+          if (!dept) {
+            dept = {
+              id: crypto.randomBytes(6).toString("hex"),
+              name: deptName.slice(0, 60),
+              code: deptName.length <= 6 && /^[A-Za-z0-9]+$/.test(deptName) ? deptName.toUpperCase() : "",
+              createdBy: admin.name,
+              createdAt: Date.now()
+            };
+            db.departments.push(dept);
+          }
+          deptId = dept.id;
+          if (secName) {
+            let sec = db.sections.find(
+              (x) =>
+                x.departmentId === deptId &&
+                x.name.toLowerCase() === secName.toLowerCase() &&
+                (!yearVal || !x.year || x.year.toLowerCase() === yearVal.toLowerCase()) &&
+                (!semVal || !x.semester || x.semester.toLowerCase() === semVal.toLowerCase())
+            );
+            if (!sec) {
+              sec = {
+                id: crypto.randomBytes(6).toString("hex"),
+                departmentId: deptId,
+                name: secName.slice(0, 40),
+                year: yearVal,
+                semester: semVal,
+                createdBy: admin.name,
+                createdAt: Date.now()
+              };
+              db.sections.push(sec);
+            }
+            secId = sec.id;
+          }
+        }
+        return { deptId, secId, deptName, yearVal, semVal };
+      };
+
+      let insertedStudents = 0;
+      let insertedFaculties = 0;
+      const rejected = [];
+
+      for (const rec of body.records) {
+        if (!rec || typeof rec !== "object") continue;
+        const entityType = String(rec.entity_type || rec.entityType || "student").trim().toLowerCase();
+        const rawDept = String(rec.department || fallbackDept || "").trim();
+        const rawSec = String(rec.section || fallbackSec || "").trim();
+        const rawYear = normalizeYear(rec.year !== undefined && rec.year !== "" ? rec.year : fallbackYear);
+        const recSemRaw = rec.semester !== undefined && rec.semester !== "" ? rec.semester : fallbackSemester;
+        const recSemCheck = normalizeSemester(recSemRaw);
+        if (!recSemCheck.valid) {
+          rejected.push({ ...rec, errors: ["Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)."] });
+          continue;
+        }
+        const rawSemester = recSemCheck.value;
+
+        if (entityType === "faculty") {
+          const name = validateName(rec.name, 2, 60);
+          const username = normalizeUsername(rec.username);
+          const passwordErr = validatePassword(rec.password);
+          if (!name || !username || passwordErr) {
+            rejected.push({ ...rec, errors: [
+              ...(!name ? ["Faculty name must be 2–60 characters."] : []),
+              ...(!username ? ["Invalid faculty username/email."] : []),
+              ...(passwordErr ? [passwordErr] : [])
+            ] });
+            continue;
+          }
+          if (isUsernameTaken(username)) {
+            rejected.push({ ...rec, errors: [`Username '${username}' already exists.`] });
+            continue;
+          }
+          const { deptId, deptName } = ensureDeptAndSec(rawDept || "General", "", rawYear, rawSemester);
+          const { salt, hash } = hashPassword(rec.password);
+          db.faculties.push({
+            id: crypto.randomBytes(6).toString("hex"),
+            name,
+            departmentId: deptId,
+            department: deptId ? deptName : (rawDept || "General").slice(0, 50),
+            year: rawYear,
+            semester: rawSemester,
+            username,
+            createdBy: admin.name,
+            salt,
+            hash,
+            createdAt: Date.now()
+          });
+          insertedFaculties += 1;
+        } else {
+          const roomCode = String(rec.room_code || rec.roomCode || "").trim().toUpperCase();
+          const { deptId, secId } = ensureDeptAndSec(rawDept, rawSec, rawYear, rawSemester);
+          const resStu = createStudentAccount({
+            rawRoll: String(rec.roll_no || rec.rollNo || ""),
+            rawName: rec.name,
+            rawUsername: rec.username,
+            rawPassword: rec.password,
+            roomCode,
+            departmentId: deptId,
+            sectionId: secId,
+            year: rawYear,
+            semester: rawSemester,
+            createdBy: admin.name,
+            createdByRole: "Admin"
+          });
+          if (resStu.error) {
+            rejected.push({ ...rec, errors: [resStu.error] });
+            continue;
+          }
+          insertedStudents += 1;
+        }
+      }
+
+      saveDb();
+      json(res, 200, {
+        ok: true,
+        insertedStudents,
+        insertedFaculties,
+        rejected,
+        dashboard: buildAdminDashboardPayload()
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // ==================== STUDENT & FACULTY CLASSROOM AUTH ====================
+  if (req.method === "POST" && pathname === "/api/student/signup") {
+    try {
+      const body = await parseJsonBody(req);
+      const rawUser = requireString(body.username);
+      const rate = checkAuthRateLimit(req, "student_signup", rawUser || "");
+      if (!rate.allowed) {
+        json(res, 429, { error: "Too many registration attempts. Please wait a minute." });
+        return;
+      }
+
+      const name = validateName(body.name, 2, 60);
+      const rawRoll = requireString(body.rollNo);
+      const rollNo = normalizeRollNo(rawRoll || "");
+      const username = normalizeUsername(body.username);
+      const passwordErr = validatePassword(body.password);
+      const rawRoom = body.roomCode === undefined ? "" : requireString(body.roomCode);
+      if (rawRoom === null) {
+        json(res, 400, { error: "Invalid room code." });
+        return;
+      }
+      const roomCode = rawRoom.trim().toUpperCase();
+      const room = roomCode ? getRoom(roomCode) : null;
+
+      if (!name) {
+        json(res, 400, { error: "Name must be 2–60 characters." });
+        return;
+      }
+      if (!rawRoll || !isValidRollNo(rollNo)) {
+        json(res, 400, { error: "Enter a valid Roll No (2–20 letters/numbers, e.g. 23CSD041)." });
+        return;
+      }
+      if (!username) {
+        json(res, 400, { error: "Enter a valid username or email (3–64 characters, no spaces)." });
+        return;
+      }
+      if (passwordErr) {
+        json(res, 400, { error: passwordErr });
+        return;
+      }
+      if (roomCode && !room) {
+        json(res, 404, { error: "Room code not found. Check the code shared by faculty." });
+        return;
+      }
+      if (room && room.closed) {
+        json(res, 410, { error: "This class session has been closed by faculty." });
+        return;
+      }
+      if (room && room.blockedRolls.has(rollNo)) {
+        json(res, 403, { error: `Roll No ${rollNo} has been restricted by faculty for this session.` });
+        return;
+      }
+      if (isUsernameTaken(username)) {
+        recordAuthFailure(rate);
+        json(res, 409, { error: "An account with this username/email already exists." });
+        return;
+      }
+      if (db.students.some((s) => s.rollNo === rollNo)) {
+        recordAuthFailure(rate);
+        json(res, 409, { error: `An account for Roll No ${rollNo} already exists. Please log in instead.` });
+        return;
+      }
+
+      clearAuthFailures(rate);
+      const { salt, hash } = hashPassword(body.password);
+      const now = Date.now();
+      const student = {
+        id: crypto.randomBytes(6).toString("hex"),
+        rollNo,
+        name,
+        username,
+        roomCode: room ? room.roomCode : "",
+        createdBy: name,
+        createdByRole: "Self-registered",
+        salt,
+        hash,
+        createdAt: now
+      };
+      db.students.push(student);
+
+      const token = crypto.randomBytes(32).toString("hex");
+      studentTokens.set(hashToken(token), {
+        studentId: student.id,
+        rollNo: student.rollNo,
+        username: student.username,
+        name: student.name,
+        createdAt: now,
+        lastActivityAt: now,
+        expiresAt: now + SESSION_TTL_MS,
+        uaHash: getUaFingerprint(req)
+      });
+      saveDb();
+      setAuthCookie(res, req, COOKIE_STUDENT, token);
+      json(res, 201, {
+        ok: true,
+        token,
+        roomCode: room ? room.roomCode : "",
+        className: room ? room.className : "",
+        rollNo: student.rollNo,
+        student: sanitizeStudent(student)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "POST" && (pathname === "/api/student/login" || pathname === "/api/student/enter")) {
+    try {
+      const body = await parseJsonBody(req);
+      const username = normalizeUsername(body.username);
+      const password = requireString(body.password);
+      const rate = checkAuthRateLimit(req, "student_login", username || "");
+      if (!rate.allowed) {
+        json(res, 429, { error: "Too many login attempts. Please wait a minute." });
+        return;
+      }
+
+      const rawRoom = body.roomCode === undefined ? "" : requireString(body.roomCode);
+      if (rawRoom === null) {
+        json(res, 400, { error: "Invalid room code." });
+        return;
+      }
+      const roomCode = rawRoom.trim().toUpperCase();
+      if (!username || !password || !password.trim()) {
+        json(res, 400, { error: "Valid username/email and password are required." });
+        return;
+      }
+
+      const student = db.students.find((s) => String(s.username || "").trim().toLowerCase() === username) || null;
+      const valid = student
+        ? verifyPassword(password, student.salt, student.hash)
+        : verifyPassword(password, DUMMY_SALT, DUMMY_HASH) && false;
+
+      if (!student || !valid) {
+        recordAuthFailure(rate);
+        json(res, 401, { error: "Invalid username/email or password." });
+        return;
+      }
+
+      const room = roomCode ? getRoom(roomCode) : null;
+      if (roomCode && !room) {
+        json(res, 404, { error: "Room code not found. Check the code shared by faculty." });
+        return;
+      }
+      if (room && room.closed) {
+        json(res, 410, { error: "This class session has been closed by faculty." });
+        return;
+      }
+      if (room && room.blockedRolls.has(student.rollNo)) {
+        json(res, 403, { error: `Roll No ${student.rollNo} has been restricted by faculty for this session.` });
+        return;
+      }
+
+      clearAuthFailures(rate);
+      if (room) {
+        student.roomCode = room.roomCode;
+      }
+      const now = Date.now();
+      if (isSingleDeviceLoginEnabled()) {
+        revokeSessionsForStudent(student.id);
+      }
+      const token = crypto.randomBytes(32).toString("hex");
+      studentTokens.set(hashToken(token), {
+        studentId: student.id,
+        rollNo: student.rollNo,
+        username: student.username,
+        name: student.name,
+        createdAt: now,
+        lastActivityAt: now,
+        expiresAt: now + SESSION_TTL_MS,
+        uaHash: getUaFingerprint(req)
+      });
+      saveDb();
+      setAuthCookie(res, req, COOKIE_STUDENT, token);
+      json(res, 200, {
+        ok: true,
+        token,
+        roomCode: room ? room.roomCode : "",
+        className: room ? room.className : "",
+        rollNo: student.rollNo,
+        student: sanitizeStudent(student)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Student submits a Forgot Password notification to Admin
+  if (req.method === "POST" && pathname === "/api/student/forgot-password") {
+    try {
+      const body = await parseJsonBody(req);
+      const rawRoll = requireString(body.rollNo);
+      const rollNo = normalizeRollNo(rawRoll || "");
+      const username = normalizeUsername(body.username);
+      const rawNote = body.note === undefined ? "" : requireString(body.note);
+      const note = rawNote ? rawNote.trim().slice(0, 160) : "";
+
+      const rate = checkAuthRateLimit(req, "student_forgot", username || rollNo || "", 10, 60000);
+      if (!rate.allowed) {
+        json(res, 429, { error: "Too many reset requests. Please wait a minute." });
+        return;
+      }
+      if (!rawRoll || !isValidRollNo(rollNo)) {
+        json(res, 400, { error: "Enter a valid Roll No (2–20 letters/numbers)." });
+        return;
+      }
+      if (!username) {
+        json(res, 400, { error: "Enter your registered username or email." });
+        return;
+      }
+
+      pruneExpiredResetRequests();
+      const student = db.students.find(
+        (s) => s.rollNo === rollNo && String(s.username || "").trim().toLowerCase() === username
+      );
+      if (student) {
+        const now = Date.now();
+        const existing = db.passwordResetRequests.find(
+          (r) => r.studentId === student.id && r.status === "pending"
+        );
+        if (existing) {
+          if (now - (existing.requestedAt || 0) >= RESET_REQUEST_COOLDOWN_MS) {
+            existing.requestedAt = now;
+            if (note) existing.note = note;
+            saveDb();
+          }
+        } else {
+          db.passwordResetRequests.unshift({
+            id: crypto.randomBytes(6).toString("hex"),
+            studentId: student.id,
+            rollNo: student.rollNo,
+            studentName: student.name,
+            username: student.username,
+            note,
+            status: "pending",
+            requestedAt: now,
+            resolvedAt: null,
+            resolvedBy: null
+          });
+          if (db.passwordResetRequests.length > 200) db.passwordResetRequests.length = 200;
+          saveDb();
+        }
+      }
+      json(res, 200, {
+        ok: true,
+        message: "If your Roll No and username/email match a registered student account, the Admin has been notified to reset your password."
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Student Campus Mail: Inbox, Sent Mails, Send to Admin, & Mark Read
+  if (req.method === "GET" && pathname === "/api/student/mail") {
+    const stuAuth = verifyStudent(req);
+    if (!stuAuth) {
+      json(res, 401, { error: "Student login required." });
+      return;
+    }
+    const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
+    if (!stuRecord) {
+      json(res, 401, { error: "Student account not found." });
+      return;
+    }
+    json(res, 200, { ok: true, ...buildStudentMailPayload(stuRecord) });
+    return;
+  }
+
+  if (req.method === "POST" && pathname === "/api/student/mail") {
+    try {
+      const body = await parseJsonBody(req, 64 * 1024);
+      const stuAuth = verifyStudent(req, body.studentToken);
+      if (!stuAuth) {
+        json(res, 401, { error: "Student login required to send mail." });
+        return;
+      }
+      const rate = checkAuthRateLimit(req, "student_mail", stuAuth.studentId, 20, 60000);
+      if (!rate.allowed) {
+        json(res, 429, { error: "Too many mails sent recently. Please wait a minute." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
+      const subject = validateName(body.subject, 2, 140);
+      if (!subject) {
+        json(res, 400, { error: "Mail subject must be 2–140 characters." });
+        return;
+      }
+      const rawBody = requireString(body.body);
+      const mailBody = rawBody ? rawBody.trim().slice(0, 4000) : "";
+      if (mailBody.length < 2) {
+        json(res, 400, { error: "Mail message must be at least 2 characters." });
+        return;
+      }
+
+      const requestedAdminId = typeof body.adminId === "string" ? body.adminId.trim() : "";
+      let targetAdmins = db.admins.slice();
+      let recipientLabels = ["All Admins"];
+      if (requestedAdminId) {
+        const matchedAdmin = db.admins.find((a) => a.id === requestedAdminId);
+        if (!matchedAdmin) {
+          json(res, 404, { error: "Selected Admin recipient not found." });
+          return;
+        }
+        targetAdmins = [matchedAdmin];
+        recipientLabels = [`${matchedAdmin.name} (Admin)`];
+      }
+
+      const smtpSummary = await sendSmtpMailIfConfigured({
+        recipients: targetAdmins.map((a) => a.username),
+        subject: `[Student ${stuRecord.rollNo}] ${subject}`,
+        body: `From: ${stuRecord.name} (${stuRecord.rollNo} · ${stuRecord.username})\n\n${mailBody}`,
+        replyTo: stuRecord.username
+      });
+
+      const mailEntry = {
+        id: crypto.randomBytes(6).toString("hex"),
+        direction: "student_to_admin",
+        senderRole: "student",
+        senderId: stuRecord.id,
+        senderName: stuRecord.name,
+        senderUsername: stuRecord.username,
+        senderRollNo: stuRecord.rollNo,
+        scope: "to_admin",
+        groupLabel: "",
+        recipientIds: requestedAdminId ? targetAdmins.map((a) => a.id) : [],
+        recipientLabels,
+        subject,
+        body: mailBody,
+        readBy: [],
+        smtpSummary,
+        createdAt: Date.now()
+      };
+      db.mails.unshift(mailEntry);
+      if (db.mails.length > 500) db.mails.length = 500;
+      saveDb();
+
+      json(res, 201, {
+        ok: true,
+        mail: mailEntry,
+        smtpSummary,
+        mailData: buildStudentMailPayload(stuRecord)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  const stuMailReadMatch = pathname.match(/^\/api\/student\/mail\/([a-f0-9]+)\/read$/);
+  if (req.method === "POST" && stuMailReadMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const stuAuth = verifyStudent(req, body.studentToken);
+      if (!stuAuth) {
+        json(res, 401, { error: "Student login required." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
+      const mail = db.mails.find(
+        (m) =>
+          m.id === stuMailReadMatch[1] &&
+          m.direction === "admin_to_student" &&
+          (m.scope === "all" || (Array.isArray(m.recipientIds) && m.recipientIds.includes(stuRecord.id)))
+      );
+      if (!mail) {
+        json(res, 404, { error: "Mail not found." });
+        return;
+      }
+      if (!Array.isArray(mail.readBy)) mail.readBy = [];
+      if (!mail.readBy.includes(stuRecord.id)) {
+        mail.readBy.push(stuRecord.id);
+        saveDb();
+      }
+      json(res, 200, { ok: true, mailData: buildStudentMailPayload(stuRecord) });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Authenticated student switches/joins an active class room from their dashboard
+  if (req.method === "POST" && (pathname === "/api/student/switch-room" || pathname === "/api/student/join-room")) {
+    try {
+      const body = await parseJsonBody(req);
+      const studentAuth = verifyStudent(req, body.studentToken);
+      if (!studentAuth) {
+        json(res, 401, { error: "Student login required to join a room." });
+        return;
+      }
+      const rawRoom = requireString(body.roomCode);
+      const roomCode = (rawRoom || "").trim().toUpperCase();
+      if (!roomCode || !/^[A-Z0-9]{3,6}$/.test(roomCode)) {
+        json(res, 400, { error: "Enter a valid Room Code (3–6 letters/numbers)." });
+        return;
+      }
+      const room = getRoom(roomCode);
       if (!room) {
         json(res, 404, { error: "Room code not found. Check the code shared by faculty." });
         return;
@@ -1613,68 +4317,27 @@ const server = http.createServer(async (req, res) => {
         json(res, 410, { error: "This class session has been closed by faculty." });
         return;
       }
-      const rollNo = normalizeRollNo(body.rollNo);
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Enter a valid Roll No (2–20 letters/numbers, e.g. 23CSD041)." });
+      if (room.blockedRolls.has(studentAuth.rollNo)) {
+        json(res, 403, { error: `Roll No ${studentAuth.rollNo} has been restricted by faculty for this session.` });
         return;
       }
-      if (room.blockedRolls.has(rollNo)) {
-        json(res, 403, { error: `Roll No ${rollNo} has been restricted by faculty for this session.` });
-        return;
-      }
-      // Record active student into roster if not already tracked for this room
-      if (!db.students.some((s) => s.rollNo === rollNo && s.roomCode === room.roomCode)) {
-        db.students.push({
-          id: crypto.randomBytes(6).toString("hex"),
-          rollNo,
-          name: "Joined Live",
-          roomCode: room.roomCode,
-          createdAt: Date.now()
-        });
+      const studentRecord = db.students.find((s) => s.id === studentAuth.studentId);
+      if (studentRecord) {
+        const prevRoom = studentRecord.roomCode ? getRoom(studentRecord.roomCode) : null;
+        if (prevRoom && prevRoom.roomCode !== room.roomCode && prevRoom.pollPresence) {
+          prevRoom.pollPresence.delete(studentAuth.studentId);
+          broadcast(prevRoom, "presence", (_cid, fac) => buildPresencePayload(prevRoom, fac));
+        }
+        studentRecord.roomCode = room.roomCode;
         saveDb();
       }
-      json(res, 200, { ok: true, roomCode: room.roomCode, className: room.className, rollNo });
-    } catch (err) {
-      json(res, 400, { error: err.message });
-    }
-    return;
-  }
-
-  if (req.method === "POST" && pathname === "/api/faculty/auth") {
-    try {
-      const rate = checkAuthRateLimit(req, "faculty_auth", 20, 60000);
-      if (!rate.allowed) {
-        json(res, 429, { error: "Too many Faculty Code attempts. Please wait a minute." });
-        return;
-      }
-      const body = await parseJsonBody(req);
-      const room = getRoom(body.roomCode || defaultRoomCode);
-      if (!room) {
-        json(res, 404, { error: "Room code not found." });
-        return;
-      }
-      const pin = String(body.pin || "").trim();
-      const matchedFaculty = db.faculties.find((f) => f.code === pin);
-      if (!pin || (pin !== room.facultyPin && !matchedFaculty)) {
-        recordAuthFailure(rate.key);
-        json(res, 403, { error: "Incorrect Faculty Code." });
-        return;
-      }
-      clearAuthFailures(rate.key);
-      const typedName = String(body.facultyName || "").trim().slice(0, 60);
-      const resolvedName = (matchedFaculty && matchedFaculty.name) || room.facultyName || typedName || "";
-      if (resolvedName && !room.facultyName) {
-        room.facultyName = resolvedName;
-      }
-      const token = crypto.randomBytes(16).toString("hex");
-      room.facultyTokens.add(token);
-      saveDb();
+      broadcastSnapshot(room);
+      broadcast(room, "presence", (_cid, fac) => buildPresencePayload(room, fac));
       json(res, 200, {
         ok: true,
-        token,
         roomCode: room.roomCode,
         className: room.className,
-        facultyName: resolvedName
+        rollNo: studentAuth.rollNo
       });
     } catch (err) {
       json(res, 400, { error: err.message });
@@ -1682,11 +4345,300 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && (pathname === "/api/faculty/auth" || pathname === "/api/faculty/login")) {
+    try {
+      const body = await parseJsonBody(req);
+      const username = normalizeUsername(body.username);
+      const password = requireString(body.password);
+      const rate = checkAuthRateLimit(req, "faculty_auth", username || "", 15, 60000);
+      if (!rate.allowed) {
+        json(res, 429, { error: "Too many Faculty login attempts. Please wait a minute." });
+        return;
+      }
+
+      const rawRoom = body.roomCode === undefined ? "" : requireString(body.roomCode);
+      if (rawRoom === null) {
+        json(res, 400, { error: "Invalid room code." });
+        return;
+      }
+      const roomCode = rawRoom.trim().toUpperCase();
+      if (roomCode && !/^[A-Z0-9]{3,6}$/.test(roomCode)) {
+        json(res, 400, { error: "Valid Room Code is required." });
+        return;
+      }
+      if (!username || !password || !password.trim()) {
+        json(res, 400, { error: "Registered faculty username/email and password are required." });
+        return;
+      }
+
+      const faculty = db.faculties.find((f) => String(f.username || "").trim().toLowerCase() === username) || null;
+      const valid = faculty
+        ? verifyPassword(password, faculty.salt, faculty.hash)
+        : verifyPassword(password, DUMMY_SALT, DUMMY_HASH) && false;
+
+      if (!faculty || !valid) {
+        recordAuthFailure(rate);
+        json(res, 401, { error: "Invalid faculty username/email or password." });
+        return;
+      }
+
+      const room = roomCode ? getRoom(roomCode) : null;
+      if (roomCode && !room) {
+        json(res, 404, { error: "Room code not found." });
+        return;
+      }
+      if (room && (!room.facultyId || room.facultyId !== faculty.id)) {
+        recordAuthFailure(rate);
+        json(res, 403, { error: "You are not assigned as the faculty for this room." });
+        return;
+      }
+
+      clearAuthFailures(rate);
+      const now = Date.now();
+      const uaHash = getUaFingerprint(req);
+      if (isSingleDeviceLoginEnabled()) {
+        revokeSessionsForFaculty(faculty.id);
+      }
+      const token = crypto.randomBytes(32).toString("hex");
+      const tokenHash = hashToken(token);
+
+      if (room) {
+        room.facultyName = faculty.name;
+        for (const prevLog of db.facultyLogs) {
+          if (prevLog.facultyId === faculty.id && prevLog.roomCode === room.roomCode && !prevLog.logoutAt) {
+            prevLog.logoutAt = prevLog.lastSeenAt || now;
+          }
+        }
+        db.facultyLogs.push({
+          id: crypto.randomBytes(8).toString("hex"),
+          facultyId: faculty.id,
+          facultyName: faculty.name,
+          username: faculty.username,
+          roomCode: room.roomCode,
+          className: room.className,
+          tokenHash,
+          loginAt: now,
+          lastSeenAt: now,
+          logoutAt: null
+        });
+        if (db.facultyLogs.length > 500) db.facultyLogs = db.facultyLogs.slice(-500);
+        room.facultyTokens.set(tokenHash, {
+          facultyId: faculty.id,
+          username: faculty.username,
+          name: faculty.name,
+          roomCode: room.roomCode,
+          createdAt: now,
+          lastActivityAt: now,
+          expiresAt: now + SESSION_TTL_MS,
+          uaHash
+        });
+      }
+
+      facultyTokens.set(tokenHash, {
+        facultyId: faculty.id,
+        username: faculty.username,
+        name: faculty.name,
+        activeRoomCode: room ? room.roomCode : "",
+        createdAt: now,
+        lastActivityAt: now,
+        expiresAt: now + SESSION_TTL_MS,
+        uaHash
+      });
+
+      saveDb();
+      setAuthCookie(res, req, COOKIE_FACULTY, token);
+      json(res, 200, {
+        ok: true,
+        token,
+        roomCode: room ? room.roomCode : "",
+        className: room ? room.className : "",
+        facultyName: faculty.name,
+        username: faculty.username,
+        faculty: sanitizeFaculty(faculty),
+        rooms: getFacultyRooms(faculty.id),
+        logs: getFacultyLogHistory(faculty.id)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Faculty joins one of their assigned/created rooms after logging into the dashboard
+  if (req.method === "POST" && pathname === "/api/faculty/join-room") {
+    try {
+      const body = await parseJsonBody(req);
+      const facAuth = verifyFacultyAccount(req, body.facultyToken);
+      if (!facAuth) {
+        json(res, 403, { error: "Faculty authorization required." });
+        return;
+      }
+      const rawRoom = requireString(body.roomCode);
+      const roomCode = (rawRoom || "").trim().toUpperCase();
+      if (!roomCode || !/^[A-Z0-9]{3,6}$/.test(roomCode)) {
+        json(res, 400, { error: "Enter a valid Room Code (3–6 letters/numbers)." });
+        return;
+      }
+      const room = getRoom(roomCode);
+      if (!room) {
+        json(res, 404, { error: "Room code not found." });
+        return;
+      }
+      if (!room.facultyId || room.facultyId !== facAuth.facultyId) {
+        json(res, 403, { error: "You are not assigned as the faculty for this room." });
+        return;
+      }
+
+      const now = Date.now();
+      closeFacultyLogsByTokenHash(facAuth.tokenHash, now);
+      room.facultyName = facAuth.faculty.name;
+      const gMeta = facultyTokens.get(facAuth.tokenHash);
+      if (gMeta) gMeta.activeRoomCode = room.roomCode;
+
+      db.facultyLogs.push({
+        id: crypto.randomBytes(8).toString("hex"),
+        facultyId: facAuth.facultyId,
+        facultyName: facAuth.faculty.name,
+        username: facAuth.username,
+        roomCode: room.roomCode,
+        className: room.className,
+        tokenHash: facAuth.tokenHash,
+        loginAt: now,
+        lastSeenAt: now,
+        logoutAt: null
+      });
+      if (db.facultyLogs.length > 500) db.facultyLogs = db.facultyLogs.slice(-500);
+      saveDb();
+      json(res, 200, {
+        ok: true,
+        roomCode: room.roomCode,
+        className: room.className,
+        facultyName: facAuth.faculty.name,
+        rooms: getFacultyRooms(facAuth.facultyId),
+        logs: getFacultyLogHistory(facAuth.facultyId)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Faculty creates a new room from their dashboard
+  if (req.method === "POST" && pathname === "/api/faculty/rooms") {
+    try {
+      const body = await parseJsonBody(req);
+      const facAuth = verifyFacultyAccount(req, body.facultyToken);
+      if (!facAuth) {
+        json(res, 403, { error: "Faculty authorization required." });
+        return;
+      }
+      const rawRoom = body.roomCode === undefined ? "" : requireString(body.roomCode);
+      if (rawRoom === null) {
+        json(res, 400, { error: "Invalid room code." });
+        return;
+      }
+      let roomCode = rawRoom.trim().toUpperCase();
+      if (!roomCode) {
+        roomCode = randomRoomCode();
+        while (rooms.has(roomCode)) roomCode = randomRoomCode();
+      } else if (!/^[A-Z0-9]{3,6}$/.test(roomCode)) {
+        json(res, 400, { error: "Room code must be 3–6 letters/numbers." });
+        return;
+      } else if (rooms.has(roomCode) && db.classes.some((c) => c.roomCode === roomCode)) {
+        json(res, 409, { error: `Room ${roomCode} already exists.` });
+        return;
+      }
+
+      const rawName = body.name === undefined ? "" : requireString(body.name);
+      if (rawName === null) {
+        json(res, 400, { error: "Invalid session name." });
+        return;
+      }
+      const className = rawName.trim().slice(0, 70) || `Class ${roomCode}`;
+      if (className.length < 2) {
+        json(res, 400, { error: "Session name must be at least 2 characters." });
+        return;
+      }
+
+      const now = Date.now();
+      const nextRoom = createRoomState(roomCode, facAuth.facultyId, className, facAuth.faculty.name);
+      rooms.set(roomCode, nextRoom);
+      db.classes.unshift({
+        id: crypto.randomBytes(6).toString("hex"),
+        name: className,
+        roomCode,
+        facultyId: facAuth.facultyId,
+        facultyName: facAuth.faculty.name,
+        active: true,
+        createdBy: facAuth.faculty.name,
+        createdAt: now
+      });
+      defaultRoomCode = roomCode;
+
+      closeFacultyLogsByTokenHash(facAuth.tokenHash, now);
+      const gMeta = facultyTokens.get(facAuth.tokenHash);
+      if (gMeta) gMeta.activeRoomCode = roomCode;
+
+      db.facultyLogs.push({
+        id: crypto.randomBytes(8).toString("hex"),
+        facultyId: facAuth.facultyId,
+        facultyName: facAuth.faculty.name,
+        username: facAuth.username,
+        roomCode,
+        className,
+        tokenHash: facAuth.tokenHash,
+        loginAt: now,
+        lastSeenAt: now,
+        logoutAt: null
+      });
+      if (db.facultyLogs.length > 500) db.facultyLogs = db.facultyLogs.slice(-500);
+
+      saveDb();
+      json(res, 201, {
+        ok: true,
+        roomCode,
+        className,
+        facultyName: facAuth.faculty.name,
+        rooms: getFacultyRooms(facAuth.facultyId),
+        logs: getFacultyLogHistory(facAuth.facultyId)
+      });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  // Faculty fetches their rooms and session log history
+  if (req.method === "GET" && pathname === "/api/faculty/logs") {
+    const reqRoomCode = (reqUrl.searchParams.get("room") || "").trim().toUpperCase();
+    const reqFacId = (reqUrl.searchParams.get("facultyId") || reqUrl.searchParams.get("userId") || "").trim();
+    const room = reqRoomCode ? getRoom(reqRoomCode) : null;
+    if (reqRoomCode && !room) {
+      json(res, 404, { error: "Room not found." });
+      return;
+    }
+    const facAuth = room ? verifyFaculty(req, room) : verifyFacultyAccount(req);
+    if (!facAuth) {
+      json(res, 403, { error: "Faculty authorization required." });
+      return;
+    }
+    if (reqFacId && reqFacId !== facAuth.facultyId) {
+      json(res, 403, { error: "Access denied for another faculty member's logs." });
+      return;
+    }
+    json(res, 200, {
+      ok: true,
+      rooms: getFacultyRooms(facAuth.facultyId),
+      logs: getFacultyLogHistory(facAuth.facultyId)
+    });
+    return;
+  }
+
   // Faculty Shares Notes / Text / Files with Students
   if (req.method === "POST" && pathname === "/api/resources") {
     try {
       const body = await parseJsonBody(req, MAX_UPLOAD_BODY_BYTES);
-      const room = getRoom(body.roomCode || defaultRoomCode);
+      const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Room not found." });
         return;
@@ -1748,11 +4700,39 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Download shared faculty file
+  // Download shared faculty file (authenticated faculty or joined non-blocked student in this room)
   const dlMatch = pathname.match(/^\/api\/resources\/([A-Z0-9]+)\/([a-f0-9]+)\/download$/);
   if (req.method === "GET" && dlMatch) {
     const room = getRoom(dlMatch[1]);
-    const resource = room ? room.resources.find((r) => r.id === dlMatch[2]) : null;
+    if (!room) {
+      res.writeHead(404);
+      res.end("Room not found");
+      return;
+    }
+    const facExplicit = hasExplicitToken(req, "x-faculty-token");
+    const stuExplicit = hasExplicitToken(req, "x-student-token");
+    const facAuth = !stuExplicit ? verifyFaculty(req, room) : null;
+    const stuAuth = !facExplicit ? verifyStudent(req) : null;
+    if (!facAuth && !stuAuth) {
+      json(res, 401, { error: "Authentication required to download class resources." });
+      return;
+    }
+    if (!facAuth && stuAuth) {
+      const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
+      if (!stuRecord || stuRecord.roomCode !== room.roomCode) {
+        json(res, 403, { error: "You have not joined this classroom room." });
+        return;
+      }
+      if (room.closed) {
+        json(res, 410, { error: "This class session has been closed by faculty." });
+        return;
+      }
+      if (room.blockedRolls.has(stuRecord.rollNo)) {
+        json(res, 403, { error: "Restricted Roll No cannot download class resources." });
+        return;
+      }
+    }
+    const resource = room.resources.find((r) => r.id === dlMatch[2]);
     if (!resource || !resource.storedName) {
       res.writeHead(404);
       res.end("File not found");
@@ -1766,8 +4746,9 @@ const server = http.createServer(async (req, res) => {
     }
     res.writeHead(200, {
       "Content-Type": "application/octet-stream",
-      "Content-Disposition": `attachment; filename="${resource.fileName || "file"}"`,
-      "X-Content-Type-Options": "nosniff"
+      "Content-Disposition": `attachment; filename="${sanitizeFileName(resource.fileName || "file")}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store"
     });
     fs.createReadStream(filePath).pipe(res);
     return;
@@ -1793,13 +4774,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Student submits a Mistake Alert or Doubt
+  // Student submits a Mistake Alert or Doubt (requires authenticated student session)
   if (req.method === "POST" && pathname === "/api/items") {
     try {
       const body = await parseJsonBody(req);
+      const student = verifyStudent(req, body.studentToken);
+      if (!student) {
+        json(res, 401, { error: "Student login required to post." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === student.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
       const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Room code not found." });
+        return;
+      }
+      if (!stuRecord.roomCode || stuRecord.roomCode !== room.roomCode) {
+        json(res, 403, { error: "You have not joined this classroom room." });
         return;
       }
       if (room.closed) {
@@ -1820,18 +4815,24 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const rollNo = normalizeRollNo(body.rollNo);
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Valid Roll No is required to post." });
+      if ((body.studentId && String(body.studentId).trim() !== student.studentId) ||
+          (body.userId && String(body.userId).trim() !== student.studentId)) {
+        json(res, 403, { error: "User ID does not match your authenticated account." });
         return;
       }
+      if (body.rollNo && normalizeRollNo(body.rollNo) !== student.rollNo) {
+        json(res, 403, { error: "Roll No does not match your authenticated account." });
+        return;
+      }
+      const rollNo = student.rollNo;
       if (room.blockedRolls.has(rollNo)) {
         json(res, 403, { error: `Roll No ${rollNo} has been restricted by faculty for this session.` });
         return;
       }
 
-      const text = String(body.text || "").trim().slice(0, 180);
-      const clientId = String(body.clientId || rollNo).slice(0, 64);
+      const textRaw = requireString(body.text);
+      const text = (textRaw || "").trim().slice(0, 180);
+      const clientId = student.studentId;
 
       if (!text) {
         json(res, 400, { error: "Please write a brief note before sending." });
@@ -1856,7 +4857,7 @@ const server = http.createServer(async (req, res) => {
         clientId,
         status: "active",
         createdAt: now,
-        votes: new Set(clientId ? [clientId] : [])
+        votes: new Set([rollNo])
       };
 
       room.items.unshift(item);
@@ -1864,7 +4865,7 @@ const server = http.createServer(async (req, res) => {
 
       for (const [clientRes, meta] of room.clients.entries()) {
         try {
-          if (item.type === "mistake" && !meta.isFaculty && meta.clientId !== clientId) {
+          if (item.type === "mistake" && !meta.isFaculty && meta.rollNo !== rollNo) {
             continue;
           }
           sendSse(clientRes, "item_created", {
@@ -1876,28 +4877,51 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      json(res, 201, { item: serializeItem(item, clientId, false) });
+      json(res, 201, { item: serializeItem(item, clientId, false, rollNo) });
     } catch (err) {
       json(res, 400, { error: err.message });
     }
     return;
   }
 
-  // Student confirms "+1 Same"
+  // Student confirms "+1 Same" (requires authenticated student session)
   const upvoteMatch = pathname.match(/^\/api\/items\/([a-f0-9]+)\/upvote$/);
   if (req.method === "POST" && upvoteMatch) {
     try {
       const body = await parseJsonBody(req);
+      const student = verifyStudent(req, body.studentToken);
+      if (!student) {
+        json(res, 401, { error: "Student login required to vote." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === student.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
       const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Invalid room code." });
         return;
       }
-      const rollNo = normalizeRollNo(body.rollNo);
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Valid Roll No is required to vote." });
+      if (!stuRecord.roomCode || stuRecord.roomCode !== room.roomCode) {
+        json(res, 403, { error: "You have not joined this classroom room." });
         return;
       }
+      if (room.closed) {
+        json(res, 410, { error: "This class session has been closed by faculty." });
+        return;
+      }
+      if ((body.studentId && String(body.studentId).trim() !== student.studentId) ||
+          (body.userId && String(body.userId).trim() !== student.studentId)) {
+        json(res, 403, { error: "User ID does not match your authenticated account." });
+        return;
+      }
+      if (body.rollNo && normalizeRollNo(body.rollNo) !== student.rollNo) {
+        json(res, 403, { error: "Roll No does not match your authenticated account." });
+        return;
+      }
+      const rollNo = student.rollNo;
       if (room.blockedRolls.has(rollNo)) {
         json(res, 403, { error: "Your Roll No is restricted in this session." });
         return;
@@ -1907,16 +4931,11 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: "Item not found." });
         return;
       }
-      const clientId = String(body.clientId || "").slice(0, 64);
-      if (!clientId) {
-        json(res, 400, { error: "Missing client ID." });
-        return;
-      }
-      if (item.votes.has(clientId)) item.votes.delete(clientId);
-      else item.votes.add(clientId);
+      if (item.votes.has(rollNo)) item.votes.delete(rollNo);
+      else item.votes.add(rollNo);
 
       broadcastSnapshot(room);
-      json(res, 200, { item: serializeItem(item, clientId, false) });
+      json(res, 200, { item: serializeItem(item, student.studentId, false, rollNo) });
     } catch (err) {
       json(res, 400, { error: err.message });
     }
@@ -1928,7 +4947,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && statusMatch) {
     try {
       const body = await parseJsonBody(req);
-      const room = getRoom(body.roomCode || defaultRoomCode);
+      const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Room not found." });
         return;
@@ -1960,7 +4979,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && pathname === "/api/faculty/block-roll") {
     try {
       const body = await parseJsonBody(req);
-      const room = getRoom(body.roomCode || defaultRoomCode);
+      const room = getRoom(body.roomCode);
       if (!room || !verifyFaculty(req, room, body.facultyToken)) {
         json(res, 403, { error: "Faculty authorization required." });
         return;
@@ -1972,7 +4991,6 @@ const server = http.createServer(async (req, res) => {
       }
       room.blockedRolls.add(rollNo);
       room.items = room.items.filter((it) => it.rollNo !== rollNo);
-      db.students = db.students.filter((s) => !(s.roomCode === room.roomCode && s.rollNo === rollNo));
       saveDb();
 
       // Immediately kick any live connected session for that student Roll No
@@ -1998,10 +5016,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Disabled: only Admins create student accounts
+  if (req.method === "POST" && pathname === "/api/faculty/students") {
+    json(res, 403, { error: "Faculty cannot create student credentials. Contact an Admin." });
+    return;
+  }
+
   if (req.method === "POST" && pathname === "/api/faculty/unblock-roll") {
     try {
       const body = await parseJsonBody(req);
-      const room = getRoom(body.roomCode || defaultRoomCode);
+      const room = getRoom(body.roomCode);
       if (!room || !verifyFaculty(req, room, body.facultyToken)) {
         json(res, 403, { error: "Faculty authorization required." });
         return;
@@ -2020,7 +5044,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && pathname === "/api/session/control") {
     try {
       const body = await parseJsonBody(req);
-      const room = getRoom(body.roomCode || defaultRoomCode);
+      const room = getRoom(body.roomCode);
       if (!room || !verifyFaculty(req, room, body.facultyToken)) {
         json(res, 403, { error: "Faculty authorization required." });
         return;
@@ -2053,6 +5077,7 @@ const server = http.createServer(async (req, res) => {
         room.pausedMistakes = false;
         room.pausedDoubts = false;
         room.blockedRolls.clear();
+        room.lastPostAt.clear();
         const cls = db.classes.find((c) => c.roomCode === room.roomCode);
         if (cls) {
           cls.avgRating = 0;
@@ -2118,9 +5143,41 @@ const server = http.createServer(async (req, res) => {
       } else if (action === "new_room") {
         let code = randomRoomCode();
         while (rooms.has(code)) code = randomRoomCode();
-        const nextRoom = createRoomState(code, room.facultyPin, `Class ${code}`);
-        for (const t of room.facultyTokens) nextRoom.facultyTokens.add(t);
+        const now = Date.now();
+        const nextRoom = createRoomState(code, room.facultyId, `Class ${code}`, room.facultyName);
+        const facAuth = verifyFaculty(req, room, body.facultyToken);
+        if (facAuth && facAuth.tokenHash) {
+          closeFacultyLogsByTokenHash(facAuth.tokenHash, now);
+          const gMeta = facultyTokens.get(facAuth.tokenHash);
+          if (gMeta) gMeta.activeRoomCode = code;
+          db.facultyLogs.push({
+            id: crypto.randomBytes(8).toString("hex"),
+            facultyId: facAuth.facultyId,
+            facultyName: facAuth.name || room.facultyName || "Faculty",
+            username: facAuth.username || "",
+            roomCode: code,
+            className: `Class ${code}`,
+            tokenHash: facAuth.tokenHash,
+            loginAt: now,
+            lastSeenAt: now,
+            logoutAt: null
+          });
+        }
+        for (const [tHash, meta] of room.facultyTokens.entries()) {
+          nextRoom.facultyTokens.set(tHash, { ...meta, roomCode: code });
+        }
+        if (db.facultyLogs.length > 500) db.facultyLogs = db.facultyLogs.slice(-500);
         rooms.set(code, nextRoom);
+        db.classes.unshift({
+          id: crypto.randomBytes(6).toString("hex"),
+          name: `Class ${code}`,
+          roomCode: code,
+          facultyId: room.facultyId || null,
+          facultyName: room.facultyName || "",
+          active: true,
+          createdBy: room.facultyName || "Faculty",
+          createdAt: now
+        });
         if (room.roomCode === defaultRoomCode) defaultRoomCode = code;
         saveDb();
         json(res, 200, { ok: true, roomCode: code, paused: false });
@@ -2133,13 +5190,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Student End-of-Class Review (1 per Roll No, anonymous score/feedback)
+  // Student End-of-Class Review (1 per authenticated Roll No, anonymous score/feedback)
   if (req.method === "POST" && pathname === "/api/reviews") {
     try {
       const body = await parseJsonBody(req);
+      const student = verifyStudent(req, body.studentToken);
+      if (!student) {
+        json(res, 401, { error: "Student login required to submit a review." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === student.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
       const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Room not found." });
+        return;
+      }
+      if (!stuRecord.roomCode || stuRecord.roomCode !== room.roomCode) {
+        json(res, 403, { error: "You have not joined this classroom room." });
         return;
       }
       if (room.closed) {
@@ -2150,11 +5221,16 @@ const server = http.createServer(async (req, res) => {
         json(res, 409, { error: "Session review is not open yet." });
         return;
       }
-      const rollNo = normalizeRollNo(body.rollNo);
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Valid Roll No required." });
+      if ((body.studentId && String(body.studentId).trim() !== student.studentId) ||
+          (body.userId && String(body.userId).trim() !== student.studentId)) {
+        json(res, 403, { error: "User ID does not match your authenticated account." });
         return;
       }
+      if (body.rollNo && normalizeRollNo(body.rollNo) !== student.rollNo) {
+        json(res, 403, { error: "Roll No does not match your authenticated account." });
+        return;
+      }
+      const rollNo = student.rollNo;
       if (room.blockedRolls.has(rollNo)) {
         json(res, 403, { error: "Restricted Roll No cannot submit a review." });
         return;
@@ -2494,13 +5570,31 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Student submits single live timed Real Timed question answer
+  // Student submits single live timed Real Timed question answer (authenticated)
   if (req.method === "POST" && pathname === "/api/quiz/answer") {
     try {
       const body = await parseJsonBody(req);
+      const student = verifyStudent(req, body.studentToken);
+      if (!student) {
+        json(res, 401, { error: "Student login required to answer quiz." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === student.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
       const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Room not found." });
+        return;
+      }
+      if (!stuRecord.roomCode || stuRecord.roomCode !== room.roomCode) {
+        json(res, 403, { error: "You have not joined this classroom room." });
+        return;
+      }
+      if (room.closed) {
+        json(res, 410, { error: "This class session has been closed by faculty." });
         return;
       }
       const qz = room.quiz;
@@ -2508,11 +5602,16 @@ const server = http.createServer(async (req, res) => {
         json(res, 409, { error: "Question timer is not active right now." });
         return;
       }
-      const rollNo = normalizeRollNo(body.rollNo);
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Valid Roll No required." });
+      if ((body.studentId && String(body.studentId).trim() !== student.studentId) ||
+          (body.userId && String(body.userId).trim() !== student.studentId)) {
+        json(res, 403, { error: "User ID does not match your authenticated account." });
         return;
       }
+      if (body.rollNo && normalizeRollNo(body.rollNo) !== student.rollNo) {
+        json(res, 403, { error: "Roll No does not match your authenticated account." });
+        return;
+      }
+      const rollNo = student.rollNo;
       if (room.blockedRolls.has(rollNo)) {
         json(res, 403, { error: "Restricted Roll No cannot answer quiz." });
         return;
@@ -2595,24 +5694,47 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Student submits quiz answers (1 attempt per Roll No)
+  // Student submits quiz answers (1 attempt per authenticated Roll No)
   if (req.method === "POST" && pathname === "/api/quiz/submit") {
     try {
       const body = await parseJsonBody(req);
+      const student = verifyStudent(req, body.studentToken);
+      if (!student) {
+        json(res, 401, { error: "Student login required to submit quiz." });
+        return;
+      }
+      const stuRecord = db.students.find((s) => s.id === student.studentId);
+      if (!stuRecord) {
+        json(res, 401, { error: "Student account not found." });
+        return;
+      }
       const room = getRoom(body.roomCode);
       if (!room) {
         json(res, 404, { error: "Room not found." });
+        return;
+      }
+      if (!stuRecord.roomCode || stuRecord.roomCode !== room.roomCode) {
+        json(res, 403, { error: "You have not joined this classroom room." });
+        return;
+      }
+      if (room.closed) {
+        json(res, 410, { error: "This class session has been closed by faculty." });
         return;
       }
       if (!room.quiz || !room.quiz.launched) {
         json(res, 409, { error: "No live quiz is open right now." });
         return;
       }
-      const rollNo = normalizeRollNo(body.rollNo);
-      if (!isValidRollNo(rollNo)) {
-        json(res, 400, { error: "Valid Roll No required." });
+      if ((body.studentId && String(body.studentId).trim() !== student.studentId) ||
+          (body.userId && String(body.userId).trim() !== student.studentId)) {
+        json(res, 403, { error: "User ID does not match your authenticated account." });
         return;
       }
+      if (body.rollNo && normalizeRollNo(body.rollNo) !== student.rollNo) {
+        json(res, 403, { error: "Roll No does not match your authenticated account." });
+        return;
+      }
+      const rollNo = student.rollNo;
       if (room.blockedRolls.has(rollNo)) {
         json(res, 403, { error: "Restricted Roll No cannot submit a quiz." });
         return;
@@ -2677,9 +5799,18 @@ const server = http.createServer(async (req, res) => {
 
   res.writeHead(405);
   res.end("Method Not Allowed");
+  } catch (err) {
+    console.error("[Server Error]", err && err.message ? err.message : "Unhandled exception");
+    if (!res.headersSent) {
+      json(res, 500, { error: "Internal server error." });
+    } else if (!res.writableEnded) {
+      try { res.end(); } catch (_) {}
+    }
+  }
 });
 
 const heartbeatTimer = setInterval(() => {
+  purgeExpiredSessions();
   for (const room of rooms.values()) {
     for (const res of room.clients.keys()) {
       try {
@@ -2705,12 +5836,10 @@ if (require.main === module) {
 
   server.listen(PORT, "0.0.0.0", () => {
     const urls = getLocalUrls(PORT);
-    const defaultRoom = rooms.get(defaultRoomCode);
     console.log("");
     console.log("  Spot — Live Classroom Server");
     console.log("  ----------------------------");
     console.log(`  Room Code    : ${defaultRoomCode}`);
-    console.log(`  Faculty Code : ${defaultRoom.facultyPin}`);
     console.log(`  Local URL    : http://localhost:${PORT}`);
     if (urls.length > 0) {
       console.log(`  Network URL  : ${urls[0]}/?room=${defaultRoomCode}`);

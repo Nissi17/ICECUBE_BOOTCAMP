@@ -2,6 +2,10 @@ node_modules/
 data/
 .env
 .env.local
+SmartDataExtractor/.env
+SmartDataExtractor/database.db
+SmartDataExtractor/uploads/
+SmartDataExtractor/outputs/
 coverage/
 .DS_Store
 Thumbs.db

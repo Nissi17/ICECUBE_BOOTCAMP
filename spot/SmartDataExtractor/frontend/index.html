@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartDataExtractor — Intelligent Roster & Faculty Ingestion</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar surface-card">
+      <div class="brand">
+        <div class="brand-mark">SDE</div>
+        <div>
+          <h1>SmartDataExtractor</h1>
+          <p class="muted">Extract, clean, validate, and load Students &amp; Faculty from any file format</p>
+        </div>
+      </div>
+      <div class="status-pills">
+        <span class="pill pill-sky" id="pill-students">Students DB: 0</span>
+        <span class="pill pill-lav" id="pill-faculties">Faculties DB: 0</span>
+        <span class="pill pill-mint" id="pill-ai">Parser: Checking...</span>
+      </div>
+    </header>
+
+    <!-- STEP 1: UPLOAD OR PASTE RAW DATA -->
+    <section class="surface-card panel">
+      <div class="panel-head">
+        <h2>1. Upload Source File or Paste Unstructured Data</h2>
+        <span class="muted">Supports CSV, Excel (.xlsx/.xls), Images (.png/.jpg/.webp), PDF, JSON, and TXT</span>
+      </div>
+
+      <form id="extract-form" class="extract-form" autocomplete="off">
+        <div class="input-grid">
+          <label class="dropzone" id="dropzone">
+            <input type="file" id="file-input" accept=".csv,.tsv,.xlsx,.xlsm,.xls,.json,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.pdf" />
+            <div class="dropzone-icon">↑</div>
+            <strong id="file-label">Drop CSV, Excel, Image, PDF, JSON, or TXT here</strong>
+            <span class="muted">or click to browse from your computer</span>
+          </label>
+
+          <label class="field">
+            <span>Or Paste Unstructured Text / Messy Table / Key-Value Notes</span>
+            <textarea id="raw-text" rows="6" placeholder="Example:&#10;23CSD041 | Ananya Sharma | ananya@college.edu | CSE | Section A&#10;Dr. Rajesh Kumar - rajesh.k@college.edu - ECE (Faculty)&#10;&#10;Or paste key-value blocks / copied spreadsheet rows"></textarea>
+          </label>
+        </div>
+
+        <div class="options-grid">
+          <label class="field">
+            <span>Target Record Type</span>
+            <select id="target-type">
+              <option value="auto">Auto Detect (Students &amp; Faculties)</option>
+              <option value="student">Students Database Only</option>
+              <option value="faculty">Faculties Database Only</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Default Department (optional)</span>
+            <input type="text" id="default-dept" maxlength="50" placeholder="e.g. CSE or General" autocomplete="off" />
+          </label>
+
+          <label class="field">
+            <span>Default Year (optional)</span>
+            <input type="text" id="default-year" maxlength="30" placeholder="e.g. 2nd Year" autocomplete="off" />
+          </label>
+
+          <label class="field">
+            <span>Default Semester (1 or 2, opt)</span>
+            <input type="text" id="default-semester" maxlength="20" placeholder="e.g. 1 or 2" autocomplete="off" />
+          </label>
+        </div>
+
+        <div class="checks-row">
+          <label class="check-item">
+            <input type="checkbox" id="opt-autofill" checked />
+            <span>Auto-generate missing usernames &amp; initial policy passwords</span>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" id="opt-ai" checked />
+            <span>Enable AI structuring &amp; Vision OCR (when GEMINI_API_KEY is configured)</span>
+          </label>
+          <label class="check-item hidden" id="spot-sync-wrap">
+            <input type="checkbox" id="opt-sync-spot" />
+            <span>Also sync committed records into Spot Classroom DB (<code>data/db.json</code>)</span>
+          </label>
+        </div>
+
+        <div class="actions-row">
+          <span class="error-text hidden" id="extract-error"></span>
+          <button type="submit" class="btn btn-primary" id="btn-extract">Extract, Clean &amp; Validate →</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- STEP 2: CLEANING AUDIT & EDITABLE STRUCTURED PREVIEW -->
+    <section class="surface-card panel hidden" id="preview-panel">
+      <div class="panel-head">
+        <div>
+          <h2>2. Cleaned &amp; Validated Structured Data</h2>
+          <p class="muted" id="preview-meta">Review and edit any field below before committing to the database.</p>
+        </div>
+        <div class="actions-row">
+          <a class="btn btn-soft hidden" id="btn-dl-json" download>Download JSON</a>
+          <a class="btn btn-soft hidden" id="btn-dl-csv" download>Download CSV</a>
+          <button type="button" class="btn btn-mint" id="btn-commit">Save Valid Records to Database →</button>
+        </div>
+      </div>
+
+      <div class="metrics-row" id="metrics-row"></div>
+      <div class="warnings-box hidden" id="warnings-box"></div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Roll No</th>
+              <th>Name</th>
+              <th>Username / Email</th>
+              <th>Initial Password</th>
+              <th>Department</th>
+              <th>Year</th>
+              <th>Semester</th>
+              <th>Section</th>
+              <th>Room</th>
+              <th>Validation Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="preview-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- STEP 3: STORED DATABASE TABLES -->
+    <section class="surface-card panel">
+      <div class="panel-head">
+        <div class="tabs">
+          <button type="button" class="tab-btn active" data-db-tab="students">Students Database</button>
+          <button type="button" class="tab-btn" data-db-tab="faculties">Faculties Database</button>
+          <button type="button" class="tab-btn" data-db-tab="jobs">Extraction History</button>
+        </div>
+        <div class="actions-row">
+          <input type="search" id="db-search" name="sde-db-search" placeholder="Search records..." autocomplete="off" readonly />
+          <button type="button" class="btn btn-soft" id="btn-refresh-db">Refresh</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table" id="db-table">
+          <thead id="db-thead"></thead>
+          <tbody id="db-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="script.js"></script>
+</body>
+</html>

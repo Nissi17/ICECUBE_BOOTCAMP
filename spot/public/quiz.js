@@ -4,18 +4,53 @@
   const SHAPES = ["▲", "◆", "●", "■", "★"];
   const params = new URLSearchParams(location.search);
 
-  let savedSession = null;
-  try {
-    savedSession = JSON.parse(sessionStorage.getItem("spot_quiz_session") || "null");
-  } catch (_) {}
+  const TAB_SESSION_KEY = "spot_tab_session_v1";
+
+  function readTabSession() {
+    try {
+      const raw = sessionStorage.getItem(TAB_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveTabSession(patch) {
+    try {
+      const next = { ...(readTabSession() || {}), ...patch };
+      sessionStorage.setItem(TAB_SESSION_KEY, JSON.stringify(next));
+    } catch (_) {}
+  }
+
+  function clearTabSession() {
+    try {
+      sessionStorage.removeItem(TAB_SESSION_KEY);
+    } catch (_) {}
+  }
+
+  function getClientId() {
+    try {
+      let id = sessionStorage.getItem("spot_client_id");
+      if (!id) {
+        id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        sessionStorage.setItem("spot_client_id", id);
+      }
+      return id;
+    } catch (_) {
+      return "q" + Math.random().toString(36).slice(2);
+    }
+  }
 
   const state = {
-    role: (params.get("role") || savedSession?.role || "student").toLowerCase(),
-    roomCode: (params.get("room") || savedSession?.roomCode || "").trim().toUpperCase(),
-    facultyToken: savedSession?.facultyToken || "",
-    facultyName: savedSession?.facultyName || "",
-    rollNo: savedSession?.rollNo || localStorage.getItem("spot_roll_no") || "",
-    clientId: savedSession?.clientId || localStorage.getItem("spot_client_id") || ("q" + Math.random().toString(36).slice(2)),
+    role: (params.get("role") || "student").toLowerCase() === "faculty" ? "faculty" : "student",
+    roomCode: (params.get("room") || "").trim().toUpperCase(),
+    facultyToken: "",
+    facultyName: "",
+    studentToken: "",
+    rollNo: "",
+    clientId: getClientId(),
     quiz: null,
     quizFile: null,
     lastQuestionId: null,
@@ -25,6 +60,7 @@
     quizLiveRolls: [],
     targetManuallySet: false,
     es: null,
+    sseAbort: null,
     pollTimer: null,
     timerRaf: null
   };
@@ -41,8 +77,8 @@
   const quizAuthSub = document.getElementById("quiz-auth-sub");
   const quizAuthForm = document.getElementById("quiz-auth-form");
   const quizAuthRoom = document.getElementById("quiz-auth-room");
-  const quizAuthCredLabel = document.getElementById("quiz-auth-cred-label");
-  const quizAuthCred = document.getElementById("quiz-auth-cred");
+  const quizAuthUser = document.getElementById("quiz-auth-user");
+  const quizAuthPass = document.getElementById("quiz-auth-pass");
   const quizAuthError = document.getElementById("quiz-auth-error");
 
   const facArena = document.getElementById("fac-arena");
@@ -104,12 +140,36 @@
       .replace(/"/g, "&quot;");
   }
 
+  function getQuizRoleHeaders() {
+    const headers = {};
+    if (state.role === "faculty" && state.facultyToken) headers["X-Faculty-Token"] = state.facultyToken;
+    else if (state.role === "student" && state.studentToken) headers["X-Student-Token"] = state.studentToken;
+    return headers;
+  }
+
+  function handleQuizSessionExpired(msg) {
+    closeQuizLiveStream();
+    state.facultyToken = "";
+    state.studentToken = "";
+    clearTabSession();
+    showQuizAuthPrompt();
+    if (quizAuthError) {
+      quizAuthError.textContent = msg || "Your session expired or was logged in elsewhere. Please sign in again.";
+      quizAuthError.classList.remove("hidden");
+    }
+  }
+
   async function apiPost(url, body) {
-    const headers = { "Content-Type": "application/json" };
-    if (state.facultyToken) headers["X-Faculty-Token"] = state.facultyToken;
-    const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+    const headers = { "Content-Type": "application/json", ...getQuizRoleHeaders() };
+    const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), cache: "no-store" });
     const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+    if (!res.ok) {
+      const isAuthCall = url.includes("/api/faculty/auth") || url.includes("/api/student/login");
+      if (!isAuthCall && res.status === 401) {
+        handleQuizSessionExpired((data && data.error) || "Session expired. Please sign in again.");
+      }
+      throw new Error((data && data.error) || `Request failed (${res.status})`);
+    }
     return data;
   }
 
@@ -134,16 +194,32 @@
     }
   }
 
+  function closeQuizLiveStream() {
+    stopQuizPollingFallback();
+    if (state.sseAbort) {
+      try { state.sseAbort.abort(); } catch (_) {}
+      state.sseAbort = null;
+    }
+    if (state.es) {
+      try { state.es.close(); } catch (_) {}
+      state.es = null;
+    }
+  }
+
   function startQuizPollingFallback(queryString) {
     if (state.pollTimer) return;
     const poll = async () => {
       try {
-        const res = await fetch(`/api/snapshot?${queryString}`);
-        if (res.status === 403 || res.status === 410 || res.status === 404) {
+        const res = await fetch(`/api/snapshot?${queryString}`, { headers: getQuizRoleHeaders() });
+        if (res.status === 401 || res.status === 403 || res.status === 410 || res.status === 404) {
           stopQuizPollingFallback();
           const payload = await res.json().catch(() => ({}));
+          if (res.status === 401) {
+            handleQuizSessionExpired(payload.error || "Session expired. Please sign in again.");
+            return;
+          }
           alert(payload.error || (res.status === 403
-            ? "You were removed from this class session by the faculty."
+            ? "You do not have access to this class session."
             : "This class session has been closed by faculty."));
           window.location.href = "/";
           return;
@@ -164,26 +240,10 @@
     state.pollTimer = setInterval(poll, 2500);
   }
 
-  function connectQuizStream() {
-    stopQuizPollingFallback();
-    if (state.es) state.es.close();
-    const qs = new URLSearchParams({
-      room: state.roomCode,
-      role: state.role === "faculty" ? "faculty" : "student",
-      clientId: state.clientId,
-      rollNo: state.rollNo || "",
-      inQuiz: "1"
-    });
-    if (state.role === "faculty" && state.facultyToken) {
-      qs.set("facultyToken", state.facultyToken);
-    }
-    const queryString = qs.toString();
-    const es = new EventSource(`/api/stream?${queryString}`);
-    state.es = es;
-
-    es.addEventListener("snapshot", (e) => {
+  function handleQuizStreamEvent(evName, rawData) {
+    if (evName === "snapshot") {
       stopQuizPollingFallback();
-      const snap = JSON.parse(e.data);
+      const snap = JSON.parse(rawData);
       state.sessionOnlineCount = snap.connectedCount || 0;
       state.quiz = snap.quiz || null;
       if (state.quiz) {
@@ -191,11 +251,9 @@
         state.quizLiveRolls = state.quiz.quizLiveRolls || [];
       }
       renderArena();
-    });
-
-    es.addEventListener("presence", (e) => {
+    } else if (evName === "presence") {
       stopQuizPollingFallback();
-      const data = JSON.parse(e.data);
+      const data = JSON.parse(rawData);
       state.sessionOnlineCount = data.connectedCount || 0;
       state.quizLiveCount = data.quizLiveCount || 0;
       if (Array.isArray(data.quizLiveRolls)) state.quizLiveRolls = data.quizLiveRolls;
@@ -209,25 +267,91 @@
       } else if (!state.quiz || !state.quiz.launched || state.quiz.phase === "lobby") {
         renderStudentArena();
       }
-    });
-
-    es.addEventListener("kicked", () => {
-      stopQuizPollingFallback();
+    } else if (evName === "kicked") {
+      closeQuizLiveStream();
       alert("You were removed from this class session by the faculty.");
       window.location.href = "/";
-    });
-
-    es.addEventListener("session_closed", (e) => {
-      stopQuizPollingFallback();
-      if (state.es) {
-        state.es.close();
-        state.es = null;
-      }
-      const data = JSON.parse(e.data || "{}");
+    } else if (evName === "session_closed") {
+      closeQuizLiveStream();
+      const data = JSON.parse(rawData || "{}");
       alert(data.reason || "This class session has been closed by faculty.");
       window.location.href = "/";
-    });
+    }
+  }
 
+  function connectQuizStream() {
+    closeQuizLiveStream();
+    const qs = new URLSearchParams({
+      room: state.roomCode,
+      role: state.role === "faculty" ? "faculty" : "student",
+      clientId: state.clientId,
+      inQuiz: "1"
+    });
+    const queryString = qs.toString();
+
+    if (typeof AbortController === "function" && window.TextDecoder) {
+      const controller = new AbortController();
+      state.sseAbort = controller;
+      (async () => {
+        try {
+          const resp = await fetch(`/api/stream?${queryString}`, {
+            headers: getQuizRoleHeaders(),
+            signal: controller.signal
+          });
+          if (!resp.ok || !resp.body) {
+            if (resp.status === 401) {
+              showQuizAuthPrompt();
+              return;
+            }
+            if (resp.status === 403 || resp.status === 410 || resp.status === 404) {
+              const payload = await resp.json().catch(() => ({}));
+              alert(payload.error || "Access denied for this room.");
+              window.location.href = "/";
+              return;
+            }
+            startQuizPollingFallback(queryString);
+            return;
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split("\n\n");
+            buffer = frames.pop() || "";
+            for (const frame of frames) {
+              if (!frame.trim() || frame.startsWith(":")) continue;
+              let ev = "message";
+              const dataLines = [];
+              for (const line of frame.split("\n")) {
+                if (line.startsWith("event:")) ev = line.slice(6).trim();
+                else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+              }
+              if (dataLines.length > 0) {
+                handleQuizStreamEvent(ev, dataLines.join("\n"));
+              }
+            }
+          }
+          if (!controller.signal.aborted) {
+            startQuizPollingFallback(queryString);
+          }
+        } catch (_) {
+          if (!controller.signal.aborted) {
+            startQuizPollingFallback(queryString);
+          }
+        }
+      })();
+      return;
+    }
+
+    const es = new EventSource(`/api/stream?${queryString}`);
+    state.es = es;
+    es.addEventListener("snapshot", (e) => handleQuizStreamEvent("snapshot", e.data));
+    es.addEventListener("presence", (e) => handleQuizStreamEvent("presence", e.data));
+    es.addEventListener("kicked", (e) => handleQuizStreamEvent("kicked", e.data));
+    es.addEventListener("session_closed", (e) => handleQuizStreamEvent("session_closed", e.data));
     es.onerror = () => {
       startQuizPollingFallback(queryString);
     };
@@ -739,23 +863,44 @@
     }
   });
 
+  function showQuizAuthPrompt() {
+    quizAuthCard.classList.remove("hidden");
+    facArena.classList.add("hidden");
+    stuArena.classList.add("hidden");
+    quizAuthRoom.value = state.roomCode;
+    if (state.role === "faculty") {
+      quizAuthTitle.textContent = "Faculty Quiz Studio Login";
+      quizAuthSub.textContent = "Sign in with your Room Code, Faculty Username/Email, and Password.";
+    } else {
+      quizAuthTitle.textContent = "Join Timed Quiz Arena";
+      quizAuthSub.textContent = "Sign in with your Room Code, Student Username/Email, and Password.";
+    }
+  }
+
   // Direct link Auth fallback
   quizAuthForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     quizAuthError.classList.add("hidden");
     const room = quizAuthRoom.value.trim().toUpperCase();
-    const cred = quizAuthCred.value.trim();
+    const username = quizAuthUser.value.trim();
+    const password = quizAuthPass.value;
     try {
       if (state.role === "faculty") {
-        const res = await apiPost("/api/faculty/auth", { roomCode: room, pin: cred });
+        const res = await apiPost("/api/faculty/auth", { roomCode: room, username, password });
         state.roomCode = res.roomCode;
         state.facultyToken = res.token;
+        state.studentToken = "";
         state.facultyName = res.facultyName || "Faculty";
+        saveTabSession({ role: "faculty", token: res.token, userId: res.faculty?.id || "", roomCode: state.roomCode });
       } else {
-        const res = await apiPost("/api/student/enter", { roomCode: room, rollNo: cred, clientId: state.clientId });
+        const res = await apiPost("/api/student/login", { roomCode: room, username, password });
         state.roomCode = res.roomCode;
+        state.studentToken = res.token;
+        state.facultyToken = "";
         state.rollNo = res.rollNo;
+        saveTabSession({ role: "student", token: res.token, userId: res.student?.id || "", rollNo: res.rollNo, roomCode: state.roomCode });
       }
+      quizAuthPass.value = "";
       quizAuthCard.classList.add("hidden");
       connectQuizStream();
     } catch (err) {
@@ -764,23 +909,74 @@
     }
   });
 
-  (function init() {
-    if (!state.roomCode || (state.role === "faculty" && !state.facultyToken) || (state.role === "student" && !state.rollNo)) {
-      quizAuthCard.classList.remove("hidden");
-      quizAuthRoom.value = state.roomCode;
-      if (state.role === "faculty") {
-        quizAuthTitle.textContent = "Faculty Quiz Studio Login";
-        quizAuthSub.textContent = "Enter Room Code and Faculty Code to host the live AI quiz.";
-        quizAuthCredLabel.textContent = "Faculty Code";
-        quizAuthCred.type = "password";
-      } else {
-        quizAuthTitle.textContent = "Join Timed Quiz Arena";
-        quizAuthSub.textContent = "Enter your Room Code and Roll Number to play live.";
-        quizAuthCredLabel.textContent = "Roll No";
-        quizAuthCred.type = "text";
+  async function restoreOrVerifyQuizSession() {
+    const tabSession = readTabSession();
+    try {
+      if (tabSession && tabSession.role === state.role && tabSession.token) {
+        if (state.role === "faculty") {
+          const reqRoom = state.roomCode || tabSession.roomCode || "";
+          const qs = reqRoom ? `?room=${encodeURIComponent(reqRoom)}` : "";
+          const meRes = await fetch(`/api/faculty/me${qs}`, {
+            headers: { "X-Faculty-Token": tabSession.token },
+            cache: "no-store"
+          });
+          if (meRes.ok) {
+            const me = await meRes.json();
+            const resolvedRoom = reqRoom && me.rooms?.some((r) => r.roomCode === reqRoom) ? reqRoom : (me.roomCode || "");
+            if (me.ok && me.faculty && resolvedRoom) {
+              state.facultyToken = tabSession.token;
+              state.facultyName = me.faculty.name || "Faculty";
+              state.roomCode = resolvedRoom;
+              quizAuthCard.classList.add("hidden");
+              if (!state.sseAbort && !state.es) connectQuizStream();
+              return true;
+            }
+          }
+        } else if (state.role === "student") {
+          const meRes = await fetch("/api/student/me", {
+            headers: { "X-Student-Token": tabSession.token },
+            cache: "no-store"
+          });
+          if (meRes.ok) {
+            const me = await meRes.json();
+            if (me.ok && me.student) {
+              const targetRoom = me.student.roomCode || "";
+              if (targetRoom && (!state.roomCode || state.roomCode === targetRoom)) {
+                state.studentToken = tabSession.token;
+                state.rollNo = me.student.rollNo;
+                state.roomCode = targetRoom;
+                quizAuthCard.classList.add("hidden");
+                if (!state.sseAbort && !state.es) connectQuizStream();
+                return true;
+              }
+            }
+          }
+        }
       }
-      return;
+    } catch (_) {}
+    if (tabSession && tabSession.token) {
+      handleQuizSessionExpired("Your session expired. Please sign in again.");
+    } else {
+      closeQuizLiveStream();
+      state.facultyToken = "";
+      state.studentToken = "";
+      showQuizAuthPrompt();
+      if (quizAuthError) quizAuthError.classList.add("hidden");
     }
-    connectQuizStream();
+    return false;
+  }
+
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted || state.facultyToken || state.studentToken) {
+      restoreOrVerifyQuizSession();
+    }
+  });
+
+  window.addEventListener("popstate", () => {
+    restoreOrVerifyQuizSession();
+  });
+
+  (async function init() {
+    await restoreOrVerifyQuizSession();
   })();
 })();

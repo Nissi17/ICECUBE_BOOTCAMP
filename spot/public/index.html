@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
   <title>Spot — Classroom Board Alerts &amp; Doubts</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -37,6 +38,7 @@
           <span id="room-chip-text">Room ----</span>
         </button>
         <span class="identity-pill hidden" id="identity-pill"></span>
+        <button type="button" class="btn btn-soft btn-sm hidden" id="btn-logout">Log Out</button>
       </div>
     </header>
 
@@ -102,7 +104,7 @@
             </div>
             <div class="gate-card-body">
               <strong>Student</strong>
-              <span>Join with Roll No to flag board mistakes, ask doubts, and play live quizzes.</span>
+              <span>Sign in or register with your unique Roll No, email/username, and password.</span>
             </div>
             <span class="gate-arrow" aria-hidden="true">→</span>
           </button>
@@ -130,8 +132,8 @@
               </svg>
             </div>
             <div class="gate-card-body">
-              <strong>Admin / Session Admin</strong>
-              <span>App creator assigns session admins; session admins manage sessions &amp; rosters.</span>
+              <strong>Admin</strong>
+              <span>Create sessions, faculties, and student usernames &amp; passwords.</span>
             </div>
             <span class="gate-arrow" aria-hidden="true">→</span>
           </button>
@@ -185,29 +187,72 @@
       </div>
     </section>
 
-    <!-- STEP 2A: STUDENT ROLL NO CHECK-IN -->
+    <!-- STEP 2A: STUDENT LOGIN & REGISTRATION -->
     <section class="auth-wrap hidden" id="student-auth">
       <div class="surface-card auth-card">
         <button type="button" class="back-link" id="student-back">← Back</button>
-        <div class="auth-badge sky">Student Check-In</div>
-        <h2>Enter your Roll Number</h2>
-        <p class="muted">No password needed. Only faculty can see your Roll No.</p>
+        <div class="auth-badge sky">Student Account</div>
 
-        <form id="student-enter-form" class="auth-form">
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab active" id="tab-student-login">Login</button>
+          <button type="button" class="auth-tab" id="tab-student-signup">Register</button>
+        </div>
+
+        <form id="student-login-form" class="auth-form">
+          <label class="field">
+            <span>Username or Email</span>
+            <input type="text" id="student-login-user" minlength="3" maxlength="64" placeholder="e.g. 23csd041@college.edu" autocomplete="username" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input type="password" id="student-login-pass" minlength="8" maxlength="128" placeholder="Enter your password" autocomplete="current-password" required />
+          </label>
+          <p class="error-text hidden" id="student-login-error"></p>
+          <button type="submit" class="btn btn-doubt btn-full">Login to Dashboard →</button>
+          <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+            <button type="button" class="mini-link" id="btn-student-forgot">Forgot Password?</button>
+          </div>
+        </form>
+
+        <form id="student-forgot-form" class="auth-form hidden">
+          <p class="muted" style="margin:0 0 4px;">Request a password reset from Admin. Enter your registered Roll Number and Username/Email.</p>
           <label class="field">
             <span>Roll Number</span>
-            <input type="text" id="student-roll-input" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" autocomplete="off" required />
+            <input type="text" id="student-forgot-roll" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" autocomplete="off" required />
           </label>
-          <div class="room-inline-row" id="student-room-pill-row">
-            <span class="muted">Joining <strong class="mono" id="student-room-label">Room ----</strong></span>
-            <button type="button" class="mini-link" id="btn-edit-stu-room">Change room</button>
-          </div>
-          <label class="field hidden" id="student-room-field">
-            <span>Class Room Code</span>
-            <input type="text" id="student-room-input" class="mono" maxlength="6" placeholder="e.g. K4M9" autocomplete="off" required />
+          <label class="field">
+            <span>Username or Email</span>
+            <input type="text" id="student-forgot-user" minlength="3" maxlength="64" placeholder="e.g. 23csd041@college.edu" autocomplete="username" required />
           </label>
-          <p class="error-text hidden" id="student-auth-error"></p>
-          <button type="submit" class="btn btn-doubt btn-full">Enter Classroom →</button>
+          <label class="field">
+            <span>Note for Admin (optional)</span>
+            <input type="text" id="student-forgot-note" maxlength="160" placeholder="e.g. Forgot password during lab" />
+          </label>
+          <p class="error-text hidden" id="student-forgot-error"></p>
+          <p class="hint-text hidden" id="student-forgot-success" style="color:var(--mint); font-weight:700;"></p>
+          <button type="submit" class="btn btn-doubt btn-full">Notify Admin for Reset →</button>
+          <button type="button" class="mini-link" id="btn-student-forgot-back">← Back to Login</button>
+        </form>
+
+        <form id="student-signup-form" class="auth-form hidden">
+          <label class="field">
+            <span>Full Name</span>
+            <input type="text" id="student-signup-name" minlength="2" maxlength="60" placeholder="e.g. Ananya Sharma" autocomplete="name" required />
+          </label>
+          <label class="field">
+            <span>Roll Number</span>
+            <input type="text" id="student-signup-roll" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" autocomplete="off" required />
+          </label>
+          <label class="field">
+            <span>Username or Email</span>
+            <input type="text" id="student-signup-user" minlength="3" maxlength="64" placeholder="e.g. 23csd041@college.edu" autocomplete="username" required />
+          </label>
+          <label class="field">
+            <span>Password (8+ chars, letter + number/symbol)</span>
+            <input type="password" id="student-signup-pass" minlength="8" maxlength="128" placeholder="Create strong password" autocomplete="new-password" required />
+          </label>
+          <p class="error-text hidden" id="student-signup-error"></p>
+          <button type="submit" class="btn btn-doubt btn-full">Create Student Account →</button>
         </form>
       </div>
     </section>
@@ -217,47 +262,43 @@
       <div class="surface-card auth-card">
         <button type="button" class="back-link" id="faculty-back">← Back</button>
         <div class="auth-badge lav">Faculty Podium</div>
-        <h2>Enter Faculty Code</h2>
-        <p class="muted">Authenticate with the Faculty Code for your class.</p>
+        <h2>Faculty Login</h2>
+        <p class="muted">Sign in with your registered faculty username/email and password.</p>
 
         <form id="faculty-auth-form" class="auth-form">
           <label class="field">
-            <span>Class Room Code</span>
-            <input type="text" id="faculty-room-input" class="mono" maxlength="6" placeholder="e.g. K4M9" autocomplete="off" required />
+            <span>Faculty Username or Email</span>
+            <input type="text" id="faculty-user-input" minlength="3" maxlength="64" placeholder="e.g. sharma@college.edu" autocomplete="username" required />
           </label>
           <label class="field">
-            <span>Faculty Code</span>
-            <input type="password" inputmode="numeric" id="faculty-pin-input" class="mono" maxlength="10" placeholder="Enter Faculty Code" required />
-          </label>
-          <label class="field">
-            <span>Your Name (if not pre-assigned)</span>
-            <input type="text" id="faculty-name-input" maxlength="60" placeholder="e.g. Prof. Sharma" />
+            <span>Password</span>
+            <input type="password" id="faculty-pass-input" minlength="8" maxlength="128" placeholder="Enter your password" autocomplete="current-password" required />
           </label>
           <p class="error-text hidden" id="faculty-auth-error"></p>
-          <button type="submit" class="btn btn-lav btn-full">Open Faculty Podium →</button>
+          <button type="submit" class="btn btn-lav btn-full">Open Faculty Dashboard →</button>
         </form>
       </div>
     </section>
 
-    <!-- STEP 2C: ADMIN / SESSION ADMIN PORTAL -->
+    <!-- STEP 2C: ADMIN PORTAL -->
     <section class="auth-wrap hidden" id="admin-auth">
       <div class="surface-card auth-card">
         <button type="button" class="back-link" id="admin-back">← Back</button>
-        <div class="auth-badge mint">Admin / Session Admin</div>
+        <div class="auth-badge mint">Admin Portal</div>
 
         <div class="auth-tabs" role="tablist">
           <button type="button" class="auth-tab active" id="tab-admin-login">Login</button>
-          <button type="button" class="auth-tab" id="tab-admin-signup">Creator Sign Up</button>
+          <button type="button" class="auth-tab" id="tab-admin-signup">Admin Sign Up</button>
         </div>
 
         <form id="admin-login-form" class="auth-form">
           <label class="field">
             <span>Username or Email</span>
-            <input type="text" id="admin-login-user" maxlength="60" placeholder="e.g. coordinator@college.edu" required />
+            <input type="text" id="admin-login-user" minlength="3" maxlength="64" placeholder="e.g. admin@college.edu" autocomplete="username" required />
           </label>
           <label class="field">
             <span>Password</span>
-            <input type="password" id="admin-login-pass" maxlength="60" placeholder="Enter password" required />
+            <input type="password" id="admin-login-pass" minlength="8" maxlength="128" placeholder="Enter password" autocomplete="current-password" required />
           </label>
           <p class="error-text hidden" id="admin-login-error"></p>
           <button type="submit" class="btn btn-mint btn-full">Login to Workspace →</button>
@@ -265,29 +306,45 @@
 
         <form id="admin-signup-form" class="auth-form hidden">
           <label class="field">
-            <span>App Creator Name</span>
-            <input type="text" id="admin-signup-name" maxlength="60" placeholder="e.g. App Creator" required />
+            <span>Admin Name</span>
+            <input type="text" id="admin-signup-name" minlength="2" maxlength="60" placeholder="e.g. Dr. Sharma" required />
           </label>
           <label class="field">
             <span>Username or Email</span>
-            <input type="text" id="admin-signup-user" maxlength="60" placeholder="e.g. creator@spot.app" required />
+            <input type="text" id="admin-signup-user" minlength="3" maxlength="64" placeholder="e.g. admin@college.edu" autocomplete="username" required />
           </label>
           <label class="field">
-            <span>Password (4+ chars)</span>
-            <input type="password" id="admin-signup-pass" minlength="4" maxlength="60" placeholder="Create password" required />
+            <span>Password (8+ chars, letter + number/symbol)</span>
+            <input type="password" id="admin-signup-pass" minlength="8" maxlength="128" placeholder="Create strong password" autocomplete="new-password" required />
           </label>
           <label class="field hidden" id="admin-setup-key-field">
             <span>Admin Setup Key</span>
             <input type="password" id="admin-signup-setup-key" maxlength="100" placeholder="Enter deployment ADMIN_SETUP_KEY" autocomplete="off" />
           </label>
           <p class="error-text hidden" id="admin-signup-error"></p>
-          <button type="submit" class="btn btn-mint btn-full">Create App Creator Account →</button>
+          <button type="submit" class="btn btn-mint btn-full">Create Admin Account →</button>
         </form>
       </div>
     </section>
 
     <!-- STUDENT-ONLY WORKSPACE -->
     <main id="student-view" class="hidden">
+      <!-- Student Room Switcher Bar -->
+      <section class="podium-bar surface-card" id="stu-room-bar" style="margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
+        <div class="podium-info" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span class="role-kicker" style="margin: 0;">Room <strong class="mono" id="stu-current-room">----</strong></span>
+          <span class="muted" id="stu-current-class">Live Lecture</span>
+        </div>
+        <form id="stu-switch-room-form" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <select id="stu-switch-room-select" aria-label="Select active room" style="min-width: 150px;">
+            <option value="">Active sessions...</option>
+          </select>
+          <input type="text" id="stu-switch-room-input" class="mono" minlength="3" maxlength="6" placeholder="Room code" autocomplete="off" style="width: 112px; text-transform: uppercase;" required />
+          <button type="submit" class="btn btn-doubt btn-sm">Join / Change Room</button>
+        </form>
+        <p class="error-text hidden" id="stu-switch-room-error" style="width: 100%; margin: 0;"></p>
+      </section>
+
       <!-- Private Post-Class Answers for Unresolved Doubts (shown only to the asking student after class ends) -->
       <section class="surface-card ai-answers-card hidden" id="student-ai-answers-card">
         <div class="review-head">
@@ -412,6 +469,56 @@
           </section>
         </div>
       </div>
+
+      <!-- Student Campus Mail (Inbox from Admin + Send Mail to Admin) -->
+      <section class="surface-card" id="student-mail-section" style="margin-top: 16px;">
+        <div class="col-head" style="flex-wrap: wrap; gap: 10px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2>✉ Campus Mail</h2>
+            <span class="count-pill count-peach hidden" id="stu-mail-unread-pill">0 unread</span>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-stu-mail-refresh">Refresh Mail</button>
+        </div>
+        <div class="admin-grid">
+          <div>
+            <h3 style="font-size: 0.96rem; margin-bottom: 10px;">Send Mail to Admin</h3>
+            <form id="stu-mail-form" class="auth-form" autocomplete="off">
+              <label class="field">
+                <span>Recipient Admin</span>
+                <select id="stu-mail-admin-select">
+                  <option value="">All Admins</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Subject</span>
+                <input type="text" id="stu-mail-subject" minlength="2" maxlength="140" placeholder="e.g. Lab leave / Profile correction" required />
+              </label>
+              <label class="field">
+                <span>Message</span>
+                <textarea id="stu-mail-body" rows="4" minlength="2" maxlength="4000" placeholder="Write your message to the Admin..." required></textarea>
+              </label>
+              <p class="hint-text hidden" id="stu-mail-status"></p>
+              <button type="submit" class="btn btn-doubt btn-full">Send Mail to Admin →</button>
+            </form>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:14px;">
+            <div>
+              <div class="col-head" style="margin-bottom: 8px;">
+                <h3 style="font-size: 0.96rem;">Inbox from Admin</h3>
+                <span class="count-pill count-sky" id="stu-mail-inbox-count">0</span>
+              </div>
+              <div id="stu-mail-inbox-list" class="feed-list" style="max-height: 270px; overflow-y: auto;"></div>
+            </div>
+            <div>
+              <div class="col-head" style="margin-bottom: 8px;">
+                <h3 style="font-size: 0.96rem;">Sent to Admin</h3>
+                <span class="count-pill count-mint" id="stu-mail-sent-count">0</span>
+              </div>
+              <div id="stu-mail-sent-list" class="feed-list" style="max-height: 220px; overflow-y: auto;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- FACULTY-ONLY WORKSPACE -->
@@ -432,6 +539,25 @@
           <button type="button" class="btn btn-mint btn-sm" id="btn-review-toggle">End Class</button>
           <button type="button" class="btn btn-soft btn-sm" id="btn-new-room">New Room</button>
         </div>
+      </section>
+
+      <!-- Faculty Room Controls: Join Existing or Create New Room -->
+      <section class="podium-bar surface-card" id="fac-room-bar" style="margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
+        <form id="fac-join-room-form" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span class="role-kicker" style="margin: 0;">Active Room <strong class="mono" id="fac-current-room">----</strong></span>
+          <select id="fac-room-select" aria-label="Select your room" style="min-width: 160px;">
+            <option value="">Your rooms...</option>
+          </select>
+          <input type="text" id="fac-join-room-input" class="mono" minlength="3" maxlength="6" placeholder="Room code" autocomplete="off" style="width: 112px; text-transform: uppercase;" required />
+          <button type="submit" class="btn btn-lav btn-sm">Join Room</button>
+          <span class="error-text hidden" id="fac-join-room-error" style="margin: 0;"></span>
+        </form>
+        <form id="fac-create-room-form" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <input type="text" id="fac-new-room-name" minlength="2" maxlength="70" placeholder="New room / subject name" autocomplete="off" style="min-width: 190px;" required />
+          <input type="text" id="fac-new-room-code" class="mono" maxlength="6" placeholder="Code (optional)" autocomplete="off" style="width: 120px; text-transform: uppercase;" />
+          <button type="submit" class="btn btn-mint btn-sm">Create Room</button>
+          <span class="error-text hidden" id="fac-create-room-error" style="margin: 0;"></span>
+        </form>
       </section>
 
       <!-- Live End-of-Class Session Summary (shown when class ended or has responses) -->
@@ -529,6 +655,22 @@
         <div id="fac-resources-list" class="feed-list" style="margin-top: 14px;"></div>
       </section>
 
+      <!-- Faculty Session Log History -->
+      <section class="surface-card share-panel" id="fac-log-history-panel">
+        <div class="col-head">
+          <div class="col-title col-title-highlight mint">
+            <span class="col-dot mint-dot"></span>
+            <h2>Session Log History</h2>
+          </div>
+          <div class="fac-actions">
+            <span class="count-pill count-mint" id="fac-log-count">0</span>
+            <button type="button" class="btn btn-soft btn-sm" id="btn-fac-refresh-logs">Refresh</button>
+          </div>
+        </div>
+        <div class="review-tag-summary" id="fac-log-summary" style="margin-bottom: 12px;"></div>
+        <div id="fac-log-history-list" class="feed-list"></div>
+      </section>
+
       <!-- Faculty AI Quiz Generator Launcher Card (redirects to dedicated /quiz studio) -->
       <section class="surface-card quiz-panel ai-card-pulse mobile-hide" id="fac-quiz-panel">
         <div class="col-head">
@@ -557,149 +699,640 @@
       </div>
     </main>
 
-    <!-- ADMIN & SESSION ADMIN WORKSPACE -->
+    <!-- ADMIN WORKSPACE -->
     <main id="admin-view" class="hidden">
-      <section class="podium-bar surface-card">
-        <div class="podium-info">
-          <span class="role-kicker" id="adm-role-subtitle" style="margin: 0;">College Session Admin</span>
+      <div id="adm-main-dashboard">
+        <section class="podium-bar surface-card">
+          <div class="podium-info">
+            <span class="role-kicker" id="adm-role-subtitle" style="margin: 0;">Admin Workspace</span>
+          </div>
+
+          <div class="admin-nav-tabs" role="tablist">
+            <button type="button" class="admin-tab active" data-adm-tab="classes" id="tab-adm-sessions">Sessions</button>
+            <button type="button" class="admin-tab" data-adm-tab="faculties" id="tab-adm-faculties">Faculties</button>
+            <button type="button" class="admin-tab" data-adm-tab="admins" id="tab-adm-admins">Admins</button>
+            <button type="button" class="admin-tab" data-adm-tab="mail" id="tab-adm-mail">✉ Campus Mail <span class="count-pill count-peach hidden" id="adm-mail-tab-badge" style="margin-left:4px;">0</span></button>
+          </div>
+        </section>
+
+        <!-- Separate Info Dashboard Launch Buttons -->
+        <section class="podium-bar surface-card" id="adm-info-nav-bar" style="margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+          <span class="muted" style="font-weight: 700; font-size: 0.9rem;">Separate Info Dashboards:</span>
+          <div class="fac-actions" style="flex-wrap: wrap;">
+            <button type="button" class="btn btn-doubt btn-sm" id="btn-adm-view-student-info">View Student Info <span class="count-pill count-peach hidden" id="adm-reset-badge" style="margin-left:6px;">0</span> →</button>
+            <button type="button" class="btn btn-lav btn-sm" id="btn-adm-view-faculty-info">View Faculty Info →</button>
+            <button type="button" class="btn btn-mint btn-sm" id="btn-adm-view-admin-info">View Admin Info →</button>
+            <button type="button" class="btn btn-peach-soft btn-sm" id="btn-adm-view-extractor">✦ Upload File / Photo (Smart Import) →</button>
+            <button type="button" class="btn btn-soft btn-sm" id="btn-adm-view-mail">✉ Campus Mail <span class="count-pill count-peach hidden" id="adm-mail-nav-badge" style="margin-left:6px;">0</span> →</button>
+          </div>
+        </section>
+
+        <div class="urgent-banner hidden" id="adm-reset-banner" role="alert" style="margin-bottom: 14px;">
+          <div class="urgent-banner-left">
+            <div class="urgent-icon-wrap">
+              <span class="urgent-pulse" aria-hidden="true"></span>
+            </div>
+            <div>
+              <div class="urgent-kicker" id="adm-reset-banner-title">Password reset requested</div>
+              <div class="urgent-sub" id="adm-reset-banner-sub"></div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-mint" id="btn-adm-view-resets">Review Requests</button>
         </div>
 
-        <div class="admin-nav-tabs" role="tablist">
-          <button type="button" class="admin-tab active" data-adm-tab="classes" id="tab-adm-sessions">Sessions</button>
-          <button type="button" class="admin-tab" data-adm-tab="faculties" id="tab-adm-faculties">Faculties</button>
-          <button type="button" class="admin-tab" data-adm-tab="students" id="tab-adm-students">Students</button>
-          <button type="button" class="admin-tab" data-adm-tab="admins" id="tab-adm-admins">Session Admins</button>
-        </div>
-      </section>
-
-      <!-- Tab 1: Sessions (Managed by College Session Admin; Read-only monitor for App Creator) -->
-      <section class="admin-grid" id="adm-panel-classes">
-        <div class="surface-card" id="adm-create-session-card">
-          <h2>Create Session</h2>
-          <form id="adm-class-form" class="auth-form">
-            <label class="field">
-              <span>Session / Subject Name</span>
-              <input type="text" id="adm-cls-name" maxlength="70" placeholder="e.g. CSD-301 Algorithms" required />
-            </label>
-            <label class="field">
-              <span>Assign Faculty</span>
-              <select id="adm-cls-faculty">
-                <option value="">-- Select or use custom code --</option>
-              </select>
-            </label>
-            <div class="two-fields">
+        <!-- Tab 1: Sessions -->
+        <section class="admin-grid" id="adm-panel-classes">
+          <div class="surface-card" id="adm-create-session-card">
+            <h2>Create Session</h2>
+            <form id="adm-class-form" class="auth-form">
+              <label class="field">
+                <span>Session / Subject Name</span>
+                <input type="text" id="adm-cls-name" maxlength="70" placeholder="e.g. CSD-301 Algorithms" required />
+              </label>
+              <label class="field">
+                <span>Assign Faculty</span>
+                <select id="adm-cls-faculty" required>
+                  <option value="">-- Select Assigned Faculty --</option>
+                </select>
+              </label>
               <label class="field">
                 <span>Room Code (optional)</span>
                 <input type="text" id="adm-cls-room" class="mono" maxlength="6" placeholder="Auto" />
               </label>
-              <label class="field">
-                <span>Faculty Code (optional)</span>
-                <input type="password" id="adm-cls-pin" class="mono" minlength="4" maxlength="10" placeholder="Auto / Faculty" />
-              </label>
+              <button type="submit" class="btn btn-mint btn-full">Create Session</button>
+            </form>
+          </div>
+
+          <div class="surface-card">
+            <div class="col-head">
+              <h2>Active Sessions</h2>
             </div>
-            <button type="submit" class="btn btn-mint btn-full">Create Session</button>
-          </form>
+            <div id="adm-classes-list" class="feed-list"></div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Manage Faculties (Admin) -->
+        <section class="hidden" id="adm-panel-faculties">
+          <div class="surface-card" style="max-width: 580px;">
+            <h2>Add Faculty</h2>
+            <form id="adm-faculty-form" class="auth-form" autocomplete="off">
+              <label class="field">
+                <span>Faculty Name</span>
+                <input type="text" id="adm-fac-name" minlength="2" maxlength="60" placeholder="e.g. Prof. Sharma" required />
+              </label>
+              <label class="field">
+                <span>Department</span>
+                <select id="adm-fac-dept-select">
+                  <option value="">-- Select Created Department (or type below) --</option>
+                </select>
+                <input type="text" id="adm-fac-dept" maxlength="50" placeholder="e.g. CSD (optional if selected above)" style="margin-top: 6px;" />
+              </label>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Year (optional)</span>
+                  <input type="text" id="adm-fac-year" maxlength="30" list="spot-year-options" placeholder="e.g. 2nd Year" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Semester (1 or 2, opt)</span>
+                  <input type="text" id="adm-fac-semester" maxlength="20" list="spot-semester-options" placeholder="e.g. 1 or 2" autocomplete="off" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Username or Email</span>
+                <input type="text" id="adm-fac-user" minlength="3" maxlength="64" placeholder="e.g. sharma@college.edu" autocomplete="off" required />
+              </label>
+              <label class="field">
+                <span>Password (8+ chars, letter + number/symbol)</span>
+                <input type="password" id="adm-fac-pass" minlength="8" maxlength="128" placeholder="Assign faculty password" autocomplete="new-password" required />
+              </label>
+              <button type="submit" class="btn btn-lav btn-full">Add Faculty</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- Tab 3: Manage Admins -->
+        <section class="hidden" id="adm-panel-admins">
+          <div class="surface-card" style="max-width: 580px;">
+            <h2>Add Admin</h2>
+            <p class="muted" style="margin-bottom: 12px;">Admins manage sessions, faculties, students, and other admins.</p>
+            <form id="adm-assign-form" class="auth-form" autocomplete="off">
+              <label class="field">
+                <span>Admin Name</span>
+                <input type="text" id="adm-new-name" maxlength="60" placeholder="e.g. HOD Computer Science" required />
+              </label>
+              <label class="field">
+                <span>College / Department</span>
+                <input type="text" id="adm-new-college" maxlength="70" placeholder="e.g. ABC Institute of Technology" />
+              </label>
+              <label class="field">
+                <span>Username or Email</span>
+                <input type="text" id="adm-new-user" minlength="3" maxlength="64" placeholder="e.g. hod@college.edu" autocomplete="off" required />
+              </label>
+              <label class="field">
+                <span>Password (8+ chars, letter + number/symbol)</span>
+                <input type="password" id="adm-new-pass" minlength="8" maxlength="128" placeholder="Assign strong password" autocomplete="new-password" required />
+              </label>
+              <button type="submit" class="btn btn-mint btn-full">Add Admin</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- Tab 4: Campus Mail (Admin <-> Students) -->
+        <section class="hidden" id="adm-panel-mail">
+          <div class="admin-grid">
+            <div class="surface-card">
+              <div class="col-head">
+                <h2>✉ Compose Mail to Students</h2>
+                <span class="count-pill count-sky" id="adm-mail-recipient-preview">0 recipients</span>
+              </div>
+              <form id="adm-mail-form" class="auth-form" autocomplete="off">
+                <label class="field">
+                  <span>Send To</span>
+                  <select id="adm-mail-scope">
+                    <option value="all">All Students</option>
+                    <option value="group">Group of Students (Dept / Year / Sem / Section)</option>
+                    <option value="selected">Particular Student(s)</option>
+                  </select>
+                </label>
+
+                <div id="adm-mail-group-box" class="hidden" style="padding: 10px 12px; border: 1px dashed rgba(15,23,42,0.14); border-radius: 10px; display:flex; flex-direction:column; gap:8px;">
+                  <div class="two-fields">
+                    <label class="field" style="margin:0;">
+                      <span>Department (optional)</span>
+                      <select id="adm-mail-group-dept">
+                        <option value="">All Departments</option>
+                      </select>
+                    </label>
+                    <label class="field" style="margin:0;">
+                      <span>Section (optional)</span>
+                      <select id="adm-mail-group-sec">
+                        <option value="">All Sections</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="two-fields">
+                    <label class="field" style="margin:0;">
+                      <span>Year (optional)</span>
+                      <input type="text" id="adm-mail-group-year" maxlength="30" list="spot-year-options" placeholder="e.g. 2nd Year" autocomplete="off" />
+                    </label>
+                    <label class="field" style="margin:0;">
+                      <span>Semester (1 or 2, opt)</span>
+                      <input type="text" id="adm-mail-group-semester" maxlength="20" list="spot-semester-options" placeholder="e.g. 1 or 2" autocomplete="off" />
+                    </label>
+                  </div>
+                </div>
+
+                <div id="adm-mail-selected-box" class="hidden" style="padding: 10px 12px; border: 1px dashed rgba(15,23,42,0.14); border-radius: 10px; display:flex; flex-direction:column; gap:8px;">
+                  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <input type="text" id="adm-mail-stu-filter" placeholder="Filter students by Roll No, Name, or Email..." autocomplete="off" style="flex:1; min-width:160px;" />
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-adm-mail-select-all">Select Visible</button>
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-adm-mail-clear">Clear</button>
+                  </div>
+                  <div id="adm-mail-stu-checklist" style="max-height: 185px; overflow-y: auto; display:flex; flex-direction:column; gap:4px;"></div>
+                </div>
+
+                <label class="field">
+                  <span>Subject</span>
+                  <input type="text" id="adm-mail-subject" minlength="2" maxlength="140" placeholder="e.g. Exam Schedule Update / Password Notice" required />
+                </label>
+                <label class="field">
+                  <span>Message</span>
+                  <textarea id="adm-mail-body" rows="5" minlength="2" maxlength="4000" placeholder="Write your message to the student(s)..." required></textarea>
+                </label>
+                <p class="hint-text hidden" id="adm-mail-status"></p>
+                <button type="submit" class="btn btn-mint btn-full" id="btn-adm-mail-send">Send Mail →</button>
+              </form>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:16px;">
+              <div class="surface-card">
+                <div class="col-head">
+                  <h2>Inbox (From Students)</h2>
+                  <div class="fac-actions">
+                    <span class="count-pill count-peach" id="adm-mail-inbox-count">0</span>
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-adm-mail-refresh">Refresh</button>
+                  </div>
+                </div>
+                <div id="adm-mail-inbox-list" class="feed-list" style="max-height: 290px; overflow-y: auto;"></div>
+              </div>
+
+              <div class="surface-card">
+                <div class="col-head">
+                  <h2>Sent Mails to Students</h2>
+                  <span class="count-pill count-mint" id="adm-mail-sent-count">0</span>
+                </div>
+                <div id="adm-mail-sent-list" class="feed-list" style="max-height: 250px; overflow-y: auto;"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- SEPARATE ADMIN INFO DASHBOARD (Student / Faculty / Admin Directory) -->
+      <section class="hidden" id="adm-info-dashboard">
+        <div class="podium-bar surface-card" style="margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
+          <div class="podium-info" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-soft btn-sm" id="btn-adm-info-back">← Back to Admin Dashboard</button>
+            <span class="role-kicker" id="adm-info-title" style="margin: 0;">Student Info Dashboard</span>
+          </div>
+          <div class="admin-nav-tabs" role="tablist">
+            <button type="button" class="admin-tab active" data-adm-info-tab="students" id="tab-adm-info-students">Student Info</button>
+            <button type="button" class="admin-tab" data-adm-info-tab="faculties" id="tab-adm-info-faculties">Faculty Info</button>
+            <button type="button" class="admin-tab" data-adm-info-tab="admins" id="tab-adm-info-admins">Admin Info</button>
+            <button type="button" class="admin-tab" data-adm-info-tab="extractor" id="tab-adm-info-extractor">✦ File / Photo Import</button>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-adm-refresh-students">Refresh</button>
         </div>
 
-        <div class="surface-card">
-          <div class="col-head">
-            <h2>Active Sessions</h2>
+        <div id="adm-info-students-section" style="display:flex; flex-direction:column; gap:16px;">
+          <!-- Top Search Bar: Department, Section, Roll No / Name -->
+          <div class="surface-card" id="adm-stu-top-search-card">
+            <div class="col-head" style="margin-bottom: 10px;">
+              <h2>Search Students, Departments &amp; Sections</h2>
+              <span class="muted">All boxes are optional — supports partial text and closest-match spelling</span>
+            </div>
+            <form id="adm-stu-search-form" data-no-submit="1" role="search" autocomplete="off" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; align-items: end;">
+              <label class="field" style="margin: 0;">
+                <span>Department</span>
+                <input type="text" id="adm-stu-search-dept" name="sde-filter-dept" maxlength="60" placeholder="Department (optional)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Year</span>
+                <input type="text" id="adm-stu-search-year" name="sde-filter-year" maxlength="30" list="spot-year-options" placeholder="Year (optional, e.g. 2nd Year)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Semester</span>
+                <input type="text" id="adm-stu-search-semester" name="sde-filter-semester" maxlength="20" list="spot-semester-options" placeholder="Semester (1 or 2)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Section</span>
+                <input type="text" id="adm-stu-search-sec" name="sde-filter-sec" maxlength="40" placeholder="Section (optional)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Name / Roll No / Username</span>
+                <input type="text" id="adm-stu-search" name="sde-filter-name" maxlength="80" placeholder="Name or Roll No (optional)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button type="button" class="btn btn-soft btn-sm hidden" id="btn-adm-stu-search-clear">Clear Search</button>
+              </div>
+            </form>
           </div>
-          <div id="adm-classes-list" class="feed-list"></div>
+
+          <div class="surface-card hidden" id="adm-reset-requests-card">
+            <div class="col-head">
+              <h2>Password Reset Requests</h2>
+              <span class="count-pill count-peach" id="adm-reset-count">0</span>
+            </div>
+            <div id="adm-reset-requests-list" class="feed-list"></div>
+          </div>
+
+          <div class="surface-card" id="adm-change-stu-pass-card">
+            <div class="col-head" style="margin-bottom: 10px;">
+              <h2>Change Student Password</h2>
+              <span class="muted">Select any student to set a new password immediately</span>
+            </div>
+            <form id="adm-change-stu-pass-form" autocomplete="off" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: end;">
+              <label class="field" style="margin:0;">
+                <span>Student (Roll No · Name · Email)</span>
+                <select id="adm-chg-stu-select" required>
+                  <option value="">-- Select Student --</option>
+                </select>
+              </label>
+              <label class="field" style="margin:0;">
+                <span>New Password (8+ chars, letter + number/symbol)</span>
+                <input type="password" id="adm-chg-stu-pass" minlength="8" maxlength="128" placeholder="Enter new password" autocomplete="new-password" required />
+              </label>
+              <button type="submit" class="btn btn-mint">Change Password</button>
+            </form>
+          </div>
+
+          <div class="admin-grid">
+            <!-- Step 1: Departments -->
+            <div class="surface-card" id="adm-departments-card">
+              <div class="col-head">
+                <h2>Departments</h2>
+                <span class="count-pill count-sky" id="adm-departments-count">0</span>
+              </div>
+              <form id="adm-dept-form" class="auth-form" style="margin-bottom: 12px;">
+                <div class="two-fields">
+                  <label class="field">
+                    <span>Department Name</span>
+                    <input type="text" id="adm-dept-name-input" minlength="2" maxlength="60" placeholder="e.g. Computer Science" required />
+                  </label>
+                  <label class="field">
+                    <span>Dept Code (optional)</span>
+                    <input type="text" id="adm-dept-code-input" class="mono" maxlength="16" placeholder="e.g. CSD" />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-doubt btn-sm">Add Department</button>
+              </form>
+              <div id="adm-departments-list" class="feed-list"></div>
+            </div>
+
+            <!-- Step 2: Sections inside Selected Department -->
+            <div class="surface-card" id="adm-sections-card">
+              <div class="col-head">
+                <h2 id="adm-sections-title">Sections</h2>
+                <span class="count-pill count-lav" id="adm-sections-count">0</span>
+              </div>
+              <p class="muted" id="adm-sections-hint" style="margin-bottom: 10px;">Select or add a Department to add and manage Sections.</p>
+              <form id="adm-section-form" class="auth-form hidden" style="margin-bottom: 12px;">
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;">
+                  <label class="field">
+                    <span>Section Name</span>
+                    <input type="text" id="adm-sec-name-input" minlength="1" maxlength="40" placeholder="e.g. Section A" required />
+                  </label>
+                  <label class="field">
+                    <span>Year (optional)</span>
+                    <input type="text" id="adm-sec-year-input" maxlength="30" list="spot-year-options" placeholder="e.g. 2nd Year" autocomplete="off" />
+                  </label>
+                  <label class="field">
+                    <span>Semester (1 or 2)</span>
+                    <input type="text" id="adm-sec-semester-input" maxlength="20" list="spot-semester-options" placeholder="e.g. 1 or 2" autocomplete="off" />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-lav btn-sm">Add Section</button>
+              </form>
+              <div id="adm-sections-list" class="feed-list"></div>
+            </div>
+          </div>
+
+          <!-- Step 3: Students CRUD inside Section (or All Students) -->
+          <div class="surface-card" id="adm-section-students-card">
+            <div class="col-head" style="flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h2 id="adm-sec-students-title">Students Info</h2>
+                <p class="muted" id="adm-sec-students-sub" style="margin: 2px 0 0;">Create, read, update, and delete student details.</p>
+              </div>
+              <div class="fac-actions" style="flex-wrap: wrap;">
+                <button type="button" class="btn btn-soft btn-sm hidden" id="btn-adm-stu-filter-section">Selected Section</button>
+                <button type="button" class="btn btn-soft btn-sm active" id="btn-adm-stu-filter-all">All Students</button>
+              </div>
+            </div>
+
+            <form id="adm-sec-semester-form" class="hidden" autocomplete="off" style="margin-bottom: 12px; display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; padding: 10px 12px; border: 1px dashed rgba(15,23,42,0.14); border-radius: 10px;">
+              <label class="field" style="margin:0; flex:1; min-width:200px;">
+                <span id="adm-sec-semester-label">Section Semester (1 or 2 — updates all students in this section)</span>
+                <input type="text" id="adm-sec-active-semester" maxlength="20" list="spot-semester-options" placeholder="Enter 1 or 2 (or leave blank to clear)" autocomplete="off" />
+              </label>
+              <button type="submit" class="btn btn-lav btn-sm">Update Semester for Students</button>
+            </form>
+
+            <form id="adm-sec-student-form" class="auth-form" autocomplete="off" style="margin-bottom: 14px; padding: 12px; border: 1px solid rgba(15,23,42,0.08); border-radius: 12px;">
+              <strong style="font-size: 0.92rem;">Create Student in Selected Section</strong>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Roll Number</span>
+                  <input type="text" id="adm-sec-stu-roll" class="mono" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" required />
+                </label>
+                <label class="field">
+                  <span>Student Name</span>
+                  <input type="text" id="adm-sec-stu-name" minlength="2" maxlength="60" placeholder="e.g. Ananya" required />
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Username or Email</span>
+                  <input type="text" id="adm-sec-stu-user" minlength="3" maxlength="64" placeholder="e.g. 23csd041@college.edu" autocomplete="off" required />
+                </label>
+                <label class="field">
+                  <span>Password (8+ chars, letter + number/symbol)</span>
+                  <input type="password" id="adm-sec-stu-pass" minlength="8" maxlength="128" placeholder="Assign password" autocomplete="new-password" required />
+                </label>
+              </div>
+              <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;">
+                <label class="field">
+                  <span>Year (optional)</span>
+                  <input type="text" id="adm-sec-stu-year" maxlength="30" list="spot-year-options" placeholder="e.g. 2nd Year" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Semester (1 or 2, opt)</span>
+                  <input type="text" id="adm-sec-stu-semester" maxlength="20" list="spot-semester-options" placeholder="e.g. 1 or 2" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Room Code (optional)</span>
+                  <input type="text" id="adm-sec-stu-room" class="mono" maxlength="6" placeholder="e.g. K4M9 (optional)" />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-doubt btn-full">Create Student</button>
+            </form>
+
+            <div class="review-tag-summary" id="adm-students-summary" style="margin-bottom: 12px;"></div>
+            <div id="adm-students-list" class="feed-list"></div>
+          </div>
+        </div>
+
+        <div id="adm-info-faculties-section" class="hidden" style="display:flex; flex-direction:column; gap:16px;">
+          <div class="surface-card" id="adm-fac-departments-card">
+            <div class="col-head">
+              <h2>Departments</h2>
+              <span class="count-pill count-sky" id="adm-fac-departments-count">0</span>
+            </div>
+            <form id="adm-fac-dept-form" class="auth-form" style="margin-bottom: 12px;">
+              <div class="two-fields">
+                <label class="field">
+                  <span>Department Name</span>
+                  <input type="text" id="adm-fac-dept-name-input" minlength="2" maxlength="60" placeholder="e.g. Computer Science" required />
+                </label>
+                <label class="field">
+                  <span>Dept Code (optional)</span>
+                  <input type="text" id="adm-fac-dept-code-input" class="mono" maxlength="16" placeholder="e.g. CSD" />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-doubt btn-sm">Add Department</button>
+            </form>
+            <div id="adm-fac-departments-list" class="feed-list"></div>
+          </div>
+
+          <div class="surface-card" id="adm-fac-directory-card">
+            <div class="col-head" style="flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h2 id="adm-fac-info-title">Faculty Info</h2>
+                <p class="muted" id="adm-fac-info-sub" style="margin: 2px 0 0;">Create, read, update, and remove faculty by department.</p>
+              </div>
+              <div class="fac-actions" style="flex-wrap: wrap;">
+                <span class="count-pill count-lav" id="adm-faculties-count">0</span>
+                <button type="button" class="btn btn-soft btn-sm hidden" id="btn-adm-fac-filter-dept">Selected Dept</button>
+                <button type="button" class="btn btn-soft btn-sm active" id="btn-adm-fac-filter-all">All Faculties</button>
+              </div>
+            </div>
+
+            <form id="adm-info-faculty-form" class="auth-form" autocomplete="off" style="margin-bottom: 14px; padding: 12px; border: 1px solid rgba(15,23,42,0.08); border-radius: 12px;">
+              <strong style="font-size: 0.92rem;">Create Faculty</strong>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Faculty Name</span>
+                  <input type="text" id="adm-info-fac-name" minlength="2" maxlength="60" placeholder="e.g. Prof. Sharma" required />
+                </label>
+                <label class="field">
+                  <span>Department (optional if selected above)</span>
+                  <input type="text" id="adm-info-fac-dept" maxlength="50" placeholder="e.g. CSD" />
+                </label>
+              </div>
+              <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;">
+                <label class="field">
+                  <span>Year (optional)</span>
+                  <input type="text" id="adm-info-fac-year" maxlength="30" list="spot-year-options" placeholder="e.g. 2nd Year" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Semester (1 or 2, opt)</span>
+                  <input type="text" id="adm-info-fac-semester" maxlength="20" list="spot-semester-options" placeholder="e.g. 1 or 2" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Username or Email</span>
+                  <input type="text" id="adm-info-fac-user" minlength="3" maxlength="64" placeholder="e.g. sharma@college.edu" autocomplete="off" required />
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Password (8+ chars, letter + number/symbol)</span>
+                  <input type="password" id="adm-info-fac-pass" minlength="8" maxlength="128" placeholder="Assign faculty password" autocomplete="new-password" required />
+                </label>
+                <div style="display:flex; align-items:flex-end;">
+                  <button type="submit" class="btn btn-lav btn-sm">Create Faculty</button>
+                </div>
+              </div>
+            </form>
+
+            <form id="adm-fac-search-form" data-no-submit="1" role="search" autocomplete="off" style="margin-bottom: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; align-items: end;">
+              <label class="field" style="margin: 0;">
+                <span>Department</span>
+                <input type="text" id="adm-fac-search-dept" name="sde-fac-filter-dept" maxlength="60" placeholder="Department (optional)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Year</span>
+                <input type="text" id="adm-fac-search-year" name="sde-fac-filter-year" maxlength="30" list="spot-year-options" placeholder="Year (optional)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Semester</span>
+                <input type="text" id="adm-fac-search-semester" name="sde-fac-filter-semester" maxlength="20" list="spot-semester-options" placeholder="Semester (1 or 2)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <label class="field" style="margin: 0;">
+                <span>Faculty Name / Username</span>
+                <input type="text" id="adm-fac-search" name="sde-fac-filter-name" maxlength="80" placeholder="Name or Username (optional)" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+              </label>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button type="button" class="btn btn-soft btn-sm hidden" id="btn-adm-fac-search-clear">Clear Search</button>
+              </div>
+            </form>
+            <div class="review-tag-summary hidden" id="adm-fac-search-summary" style="margin-bottom: 10px;"></div>
+            <div id="adm-faculties-list" class="feed-list"></div>
+          </div>
+        </div>
+
+        <div id="adm-info-admins-section" class="hidden">
+          <div class="surface-card">
+            <div class="col-head">
+              <h2>Admin Info</h2>
+              <span class="count-pill count-mint" id="adm-admins-count">0</span>
+            </div>
+            <div id="adm-admins-list" class="feed-list"></div>
+          </div>
+        </div>
+
+        <!-- SMART DATA EXTRACTOR: FILE & PHOTO IMPORT INTO STUDENTS / FACULTIES DB -->
+        <div id="adm-info-extractor-section" class="hidden" style="display:flex; flex-direction:column; gap:16px;">
+          <div class="surface-card">
+            <div class="col-head" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2>Smart File &amp; Photo Import</h2>
+                <p class="muted" style="margin:2px 0 0;">Upload a photo/screenshot, Excel (.xlsx/.xls), CSV, PDF, JSON, or paste messy notes — automatically extracts, cleans, validates, and saves into Students or Faculties DB.</p>
+              </div>
+              <span class="count-pill count-lav">AI &amp; Multi-Format</span>
+            </div>
+
+            <form id="adm-extractor-form" class="auth-form" autocomplete="off">
+              <div class="two-fields">
+                <label class="field">
+                  <span>Upload File or Photo (Image, Excel, CSV, PDF, JSON, TXT)</span>
+                  <label class="file-pick-btn" style="display:flex; align-items:center; justify-content:space-between; padding:12px; border:2px dashed rgba(56,189,248,0.5); border-radius:12px; cursor:pointer;">
+                    <input type="file" id="adm-ext-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,.json,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.pdf" />
+                    <span id="adm-ext-file-label">Choose file or photo (max 10 MB)</span>
+                  </label>
+                  <img id="adm-ext-img-preview" class="hidden" alt="Selected photo preview" style="margin-top:8px; max-height:160px; max-width:100%; border-radius:10px; border:1px solid rgba(15,23,42,0.12); object-fit:contain;" />
+                </label>
+
+                <label class="field">
+                  <span>Or Paste Unstructured Text / Roster Notes</span>
+                  <textarea id="adm-ext-raw-text" rows="5" placeholder="Example:&#10;23CSD041 | Ananya Sharma | ananya@college.edu | CSE | Section A&#10;Dr. Rajesh Kumar - rajesh.k@college.edu - ECE (Faculty)"></textarea>
+                </label>
+              </div>
+
+              <div class="two-fields">
+                <label class="field">
+                  <span>Import Target</span>
+                  <select id="adm-ext-target">
+                    <option value="auto">Auto Detect (Students &amp; Faculties)</option>
+                    <option value="student">Students Database Only</option>
+                    <option value="faculty">Faculties Database Only</option>
+                  </select>
+                </label>
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px;">
+                  <label class="field">
+                    <span>Default Dept (opt)</span>
+                    <input type="text" id="adm-ext-dept" maxlength="60" placeholder="e.g. CSE" autocomplete="off" />
+                  </label>
+                  <label class="field">
+                    <span>Default Year (opt)</span>
+                    <input type="text" id="adm-ext-year" maxlength="30" list="spot-year-options" placeholder="e.g. 2nd Year" autocomplete="off" />
+                  </label>
+                  <label class="field">
+                    <span>Default Sem (1/2)</span>
+                    <input type="text" id="adm-ext-semester" maxlength="20" list="spot-semester-options" placeholder="e.g. 1 or 2" autocomplete="off" />
+                  </label>
+                  <label class="field">
+                    <span>Default Section (opt)</span>
+                    <input type="text" id="adm-ext-sec" maxlength="40" placeholder="e.g. Section A" autocomplete="off" />
+                  </label>
+                </div>
+              </div>
+
+              <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:center;">
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.88rem; cursor:pointer;">
+                  <input type="checkbox" id="adm-ext-autofill" checked />
+                  <span>Auto-generate missing usernames &amp; initial passwords</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.88rem; cursor:pointer;">
+                  <input type="checkbox" id="adm-ext-ai" checked />
+                  <span>Use AI Vision OCR &amp; Structuring (Gemini)</span>
+                </label>
+              </div>
+
+              <p class="error-text hidden" id="adm-ext-error"></p>
+              <button type="submit" class="btn btn-doubt" id="btn-adm-ext-analyze">Analyze &amp; Extract Data →</button>
+            </form>
+          </div>
+
+          <div class="surface-card hidden" id="adm-ext-preview-card">
+            <div class="col-head" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2>Extracted &amp; Cleaned Preview</h2>
+                <p class="muted" id="adm-ext-preview-meta" style="margin:2px 0 0;"></p>
+              </div>
+              <div class="fac-actions" style="flex-wrap:wrap;">
+                <a class="btn btn-soft btn-sm hidden" id="adm-ext-dl-json" download>Download JSON</a>
+                <a class="btn btn-soft btn-sm hidden" id="adm-ext-dl-csv" download>Download CSV</a>
+                <button type="button" class="btn btn-mint btn-sm" id="btn-adm-ext-commit">Save Valid Records to Spot DB →</button>
+              </div>
+            </div>
+
+            <div class="review-tag-summary" id="adm-ext-metrics" style="margin-bottom:10px;"></div>
+            <p class="hint-text hidden" id="adm-ext-warnings" style="color: var(--peach); font-weight: 700;"></p>
+            <div id="adm-ext-preview-list" class="feed-list"></div>
+          </div>
         </div>
       </section>
 
-      <!-- Tab 2: Manage Faculties (College Session Admin) -->
-      <section class="admin-grid hidden" id="adm-panel-faculties">
-        <div class="surface-card">
-          <h2>Add Faculty</h2>
-          <form id="adm-faculty-form" class="auth-form">
-            <label class="field">
-              <span>Faculty Name</span>
-              <input type="text" id="adm-fac-name" maxlength="60" placeholder="e.g. Prof. Sharma" required />
-            </label>
-            <label class="field">
-              <span>Department</span>
-              <input type="text" id="adm-fac-dept" maxlength="50" placeholder="e.g. CSD" />
-            </label>
-            <label class="field">
-              <span>Faculty Code (4+ chars)</span>
-              <input type="password" id="adm-fac-code" class="mono" minlength="4" maxlength="10" placeholder="Auto if empty" />
-            </label>
-            <button type="submit" class="btn btn-lav btn-full">Add Faculty</button>
-          </form>
-        </div>
-
-        <div class="surface-card">
-          <div class="col-head">
-            <h2>Faculty Directory</h2>
-          </div>
-          <div id="adm-faculties-list" class="feed-list"></div>
-        </div>
-      </section>
-
-      <!-- Tab 3: Manage Students (College Session Admin) -->
-      <section class="admin-grid hidden" id="adm-panel-students">
-        <div class="surface-card">
-          <h2>Add Student to Session</h2>
-          <form id="adm-student-form" class="auth-form">
-            <label class="field">
-              <span>Roll Number</span>
-              <input type="text" id="adm-stu-roll" class="mono" minlength="2" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" required />
-            </label>
-            <label class="field">
-              <span>Student Name</span>
-              <input type="text" id="adm-stu-name" maxlength="60" placeholder="e.g. Ananya" />
-            </label>
-            <label class="field">
-              <span>Assign Session</span>
-              <select id="adm-stu-room"></select>
-            </label>
-            <button type="submit" class="btn btn-doubt btn-full">Add Student</button>
-          </form>
-        </div>
-
-        <div class="surface-card">
-          <div class="col-head">
-            <h2>Registered Students</h2>
-          </div>
-          <div id="adm-students-list" class="feed-list"></div>
-        </div>
-      </section>
-
-      <!-- Tab 4: App Creator Assigns College Session Admins -->
-      <section class="admin-grid hidden" id="adm-panel-admins">
-        <div class="surface-card">
-          <h2>Assign College Session Admin</h2>
-          <p class="muted" style="margin-bottom: 12px;">Session admins come from the college and monitor sessions, faculty, and students.</p>
-          <form id="adm-assign-form" class="auth-form">
-            <label class="field">
-              <span>Session Admin Name</span>
-              <input type="text" id="adm-new-name" maxlength="60" placeholder="e.g. HOD Computer Science" required />
-            </label>
-            <label class="field">
-              <span>College / Department</span>
-              <input type="text" id="adm-new-college" maxlength="70" placeholder="e.g. ABC Institute of Technology" />
-            </label>
-            <label class="field">
-              <span>Username or Email</span>
-              <input type="text" id="adm-new-user" maxlength="60" placeholder="e.g. hod@college.edu" required />
-            </label>
-            <label class="field">
-              <span>Password (4+ chars)</span>
-              <input type="password" id="adm-new-pass" minlength="4" maxlength="60" placeholder="Assign password" required />
-            </label>
-            <button type="submit" class="btn btn-mint btn-full">Assign Session Admin</button>
-          </form>
-        </div>
-
-        <div class="surface-card">
-          <div class="col-head">
-            <h2>App Creator &amp; Session Admins</h2>
-          </div>
-          <div id="adm-admins-list" class="feed-list"></div>
-        </div>
-      </section>
+      <datalist id="spot-year-options">
+        <option value="1st Year"></option>
+        <option value="2nd Year"></option>
+        <option value="3rd Year"></option>
+        <option value="4th Year"></option>
+      </datalist>
+      <datalist id="spot-semester-options">
+        <option value="Semester 1"></option>
+        <option value="Semester 2"></option>
+      </datalist>
     </main>
   </div>
 
