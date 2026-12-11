@@ -87,12 +87,14 @@ test("Client JS scripts compile cleanly and HTML structural invariants hold", as
   assert.ok(!html.includes('id="student-room-input"') && !html.includes('id="student-signup-room"') && !html.includes('id="faculty-room-input"'), "Room code input must be removed from student/faculty auth forms");
   assert.ok(!html.includes('id="fac-student-form"') && !html.includes('id="fac-add-student-panel"'), "Faculty student credential creation form must be removed");
   assert.ok(!html.includes("Add Student to Session") && !html.includes('id="adm-student-form"') && !html.includes('id="adm-panel-students"'), "Add Student to Session form must be removed from Admin dashboard");
-  assert.ok(html.includes('id="adm-info-dashboard"') && html.includes('id="btn-adm-view-student-info"') && html.includes('id="btn-adm-view-faculty-info"') && html.includes('id="btn-adm-view-admin-info"'));
+  assert.ok(html.includes('id="adm-info-dashboard"') && html.includes('id="btn-adm-view-info-dashboard"') && !html.includes('id="btn-adm-view-student-info"') && !html.includes('id="btn-adm-view-faculty-info"') && !html.includes('id="btn-adm-view-department-info"') && !html.includes('id="btn-adm-view-admin-info"') && html.includes('id="btn-adm-view-subjects"') && html.includes('id="tab-adm-info-students"') && html.includes('id="tab-adm-info-faculties"') && html.includes('id="tab-adm-info-departments"') && html.includes('id="tab-adm-info-subjects"') && html.includes('id="tab-adm-info-admins"') && html.includes('id="btn-adm-info-toggle-create-admin"') && html.includes('id="adm-info-create-admin-form"') && html.includes('id="adm-info-departments-section"') && html.includes('id="adm-info-subjects-section"') && html.includes('id="adm-subject-form"') && html.includes('id="adm-subjects-list"') && html.includes('id="adm-dept-info-header"') && html.includes('id="adm-dept-info-browse-wrap"') && html.includes('id="adm-dept-info-list"') && html.includes('id="adm-dept-info-summary"') && html.includes('id="btn-adm-deptinfo-toggle-create"') && html.includes('id="adm-dept-info-create-form"'));
   assert.ok(html.includes('id="adm-dept-form"') && html.includes('id="adm-dept-name-input"') && html.includes('id="adm-section-form"') && html.includes('id="adm-sec-name-input"') && html.includes('id="adm-sec-year-input"') && html.includes('id="adm-sec-semester-input"') && html.includes('id="adm-sec-semester-form"') && html.includes('id="adm-sec-active-semester"') && html.includes('id="adm-sec-student-form"') && html.includes('id="adm-sec-stu-year"') && html.includes('id="adm-sec-stu-semester"'));
-  assert.ok(html.includes('id="adm-fac-dept-select"') && html.includes('id="adm-fac-year"') && html.includes('id="adm-fac-semester"') && html.includes('id="adm-fac-dept-form"') && html.includes('id="adm-info-faculty-form"') && html.includes('id="adm-info-fac-year"') && html.includes('id="adm-info-fac-semester"'));
+  assert.ok(!html.includes('id="tab-adm-faculties"') && !html.includes('id="adm-panel-faculties"') && !html.includes('id="adm-fac-departments-card"') && !html.includes('id="adm-fac-dept-form"') && html.includes('id="adm-info-faculty-form"') && html.includes('id="adm-info-fac-dept-select"') && html.includes('id="adm-info-fac-subjects"') && html.includes('id="adm-info-fac-semester"'));
+  assert.ok(html.includes('id="adm-stu-quick-actions"') && html.includes('id="adm-stu-main-workspace"') && html.includes('id="btn-adm-open-stu-search"') && html.includes('id="btn-adm-open-stu-password"') && html.includes('id="adm-stu-search-results"'), "Search Students and Change Password action buttons must be present");
+  assert.ok(html.includes('class="surface-card hidden" id="adm-stu-top-search-card"') && html.includes('class="surface-card hidden" id="adm-change-stu-pass-card"'), "Search Students and Change Password sections must start collapsed until clicked");
   assert.ok(html.includes('id="adm-stu-top-search-card"') && html.indexOf('id="adm-stu-search-form"') < html.indexOf('id="adm-section-students-card"'), "Student search bar must sit at top above Departments, Sections, and All Students Info");
   assert.ok(html.includes('id="adm-stu-search-form"') && html.includes('id="adm-stu-search-dept"') && html.includes('id="adm-stu-search-year"') && html.includes('id="adm-stu-search-semester"') && html.includes('id="adm-stu-search-sec"') && html.includes('id="adm-stu-search"'));
-  assert.ok(html.includes('id="adm-fac-search-form"') && html.includes('id="adm-fac-search-dept"') && html.includes('id="adm-fac-search-year"') && html.includes('id="adm-fac-search-semester"') && html.includes('id="adm-fac-search"'));
+  assert.ok(html.includes('id="adm-fac-search-form"') && html.includes('id="adm-fac-search-dept"') && html.includes('id="adm-fac-search-subject"') && html.includes('id="adm-fac-search-semester"') && html.includes('id="adm-fac-search"'));
   assert.ok(html.includes('id="btn-adm-view-extractor"') && html.includes('id="adm-info-extractor-section"') && html.includes('id="adm-extractor-form"') && html.includes('id="adm-ext-file"') && html.includes('id="adm-ext-year"') && html.includes('id="adm-ext-semester"') && html.includes('id="btn-adm-ext-commit"'));
   assert.ok(html.includes('id="student-forgot-form"') && html.includes('id="fac-create-room-form"') && html.includes('id="fac-join-room-form"') && html.includes('id="adm-reset-requests-card"'));
 });
@@ -447,13 +449,49 @@ test("Unified Admin management, faculty & student credential setup (including fa
   })).json();
   assert.ok(newCredTry.ok && newCredTry.token && newCredTry.rollNo === "23CSE101");
 
-  // Create & update Faculty linked to created Department
+  // Create, update, duplicate-check, and delete Subjects
+  const subCreateRes = await fetch(`${base}/api/admin/subjects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Computer Networks", code: "CS401", departmentId: deptId })
+  });
+  assert.equal(subCreateRes.status, 201);
+  const subCreated = await subCreateRes.json();
+  assert.ok(subCreated.ok && subCreated.subject.name === "Computer Networks" && subCreated.subject.code === "CS401");
+  assert.ok(subCreated.dashboard.subjects.some((s) => s.id === subCreated.subject.id && s.departmentName === "Computer Science"));
+
+  const subDupRes = await fetch(`${base}/api/admin/subjects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "computer networks", departmentId: deptId })
+  });
+  assert.equal(subDupRes.status, 409);
+
+  const subUpdRes = await fetch(`${base}/api/admin/subjects/${encodeURIComponent(subCreated.subject.id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify({ name: "Advanced Computer Networks", code: "CS501", departmentId: deptId })
+  });
+  assert.equal(subUpdRes.status, 200);
+  const subUpd = await subUpdRes.json();
+  assert.ok(subUpd.ok && subUpd.subject.name === "Advanced Computer Networks" && subUpd.subject.code === "CS501");
+
+  const subDelRes = await fetch(`${base}/api/admin/subjects/${encodeURIComponent(subCreated.subject.id)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Token": adminToken }
+  });
+  assert.equal(subDelRes.status, 200);
+  const subDel = await subDelRes.json();
+  assert.ok(subDel.ok && !subDel.dashboard.subjects.some((s) => s.id === subCreated.subject.id));
+
+  // Create & update Faculty linked to created Department with multiple subjects
   const deptFacCreate = await fetch(`${base}/api/admin/faculties`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
     body: JSON.stringify({
       name: "Prof. Dept Lead",
       departmentId: deptId,
+      subjects: "Data Structures, DBMS, dbms , Operating Systems",
       year: "2",
       username: "deptlead@college.edu",
       password: "DeptFacPass123"
@@ -462,6 +500,7 @@ test("Unified Admin management, faculty & student credential setup (including fa
   assert.equal(deptFacCreate.status, 201);
   const deptFacBody = await deptFacCreate.json();
   assert.ok(deptFacBody.ok && deptFacBody.faculty.departmentId === deptId && deptFacBody.faculty.department === "Computer Science" && deptFacBody.faculty.year === "2nd Year");
+  assert.deepEqual(deptFacBody.faculty.subjects, ["Data Structures", "DBMS", "Operating Systems"]);
 
   const deptFacUpd = await fetch(`${base}/api/admin/faculties/${encodeURIComponent(deptFacBody.faculty.id)}`, {
     method: "PUT",
@@ -471,12 +510,14 @@ test("Unified Admin management, faculty & student credential setup (including fa
       username: "deptlead.new@college.edu",
       password: "DeptFacPass456",
       departmentId: deptId,
+      subjects: ["Machine Learning", "Compiler Design"],
       year: "3rd Year"
     })
   });
   assert.equal(deptFacUpd.status, 200);
   const deptFacUpdated = await deptFacUpd.json();
   assert.ok(deptFacUpdated.ok && deptFacUpdated.faculty.name === "Prof. Dept Updated" && deptFacUpdated.faculty.username === "deptlead.new@college.edu" && deptFacUpdated.faculty.year === "3rd Year");
+  assert.deepEqual(deptFacUpdated.faculty.subjects, ["Machine Learning", "Compiler Design"]);
 
   const newFacCredTry = await (await fetch(`${base}/api/faculty/auth`, {
     method: "POST",
@@ -492,7 +533,10 @@ test("Unified Admin management, faculty & student credential setup (including fa
     body: JSON.stringify({ name: "Computer Science & Eng", code: "CSE" })
   })).json();
   assert.ok(updDept.ok && updDept.department.name === "Computer Science & Eng");
-  assert.equal(updDept.dashboard.departments.find((d) => d.id === deptId).facultyCount, 1);
+  const deptStats = updDept.dashboard.departments.find((d) => d.id === deptId);
+  assert.equal(deptStats.sectionCount, 1);
+  assert.equal(deptStats.facultyCount, 1);
+  assert.equal(deptStats.studentCount, 1);
   assert.equal(updDept.dashboard.faculties.find((f) => f.id === deptFacBody.faculty.id).department, "Computer Science & Eng");
 
   const updSec = await (await fetch(`${base}/api/admin/sections/${encodeURIComponent(sectionId)}`, {
@@ -1736,37 +1780,50 @@ test("Cybersecurity audit: CSRF Origin guard, Host spoofing defense, SameSite=St
   assert.equal(locked.status, 429, "Account/IP must be locked out (429) after repeated failed login attempts");
 });
 
-test("CSV passwords, Admin student password change, and bidirectional Campus Mail (All / Group / Selected / Student->Admin)", async () => {
+test("No default room code on student creation, Campus Mail removed, Admin password change, and real SMTP Gmail delivery", async () => {
+  const net = require("node:net");
+
+  const indexHtml = fs.readFileSync(path.join(spotDir, "public", "index.html"), "utf8");
+  assert.ok(!indexHtml.includes('id="adm-sec-stu-room"'), "Student creation form must not show default/optional Room Code input");
+  assert.ok(!indexHtml.includes('id="student-mail-section"'), "Student Campus Mail section must be removed");
+  assert.ok(!indexHtml.includes("Campus Mail"), "Campus Mail labels must be removed");
+
   const admLogin = await (await fetch(`${base}/api/admin/login`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Admin" },
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotEmailTest-Admin" },
     body: JSON.stringify({ username: "coordinator@college.edu", password: "collegePass123" })
   })).json();
   assert.ok(admLogin.ok && admLogin.token);
   adminToken = admLogin.token;
 
-  // Create Department + Section + 2 Students (one in Dept/Sem1, one outside)
+  // Removed Campus Mail endpoints return 404
+  assert.equal((await fetch(`${base}/api/admin/mail`, {
+    headers: { "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" }
+  })).status, 404);
+  assert.equal((await fetch(`${base}/api/student/mail`)).status, 404);
+
+  // Create Department + Section + 2 Students with real Gmail addresses and NO default roomCode
   const deptRes = await (await fetch(`${base}/api/admin/departments`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
-    body: JSON.stringify({ name: "Mail Dept ECE", code: "MECE" })
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+    body: JSON.stringify({ name: "Email Dept ECE", code: "EECE" })
   })).json();
   const deptId = deptRes.department.id;
 
   const secRes = await (await fetch(`${base}/api/admin/sections`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
     body: JSON.stringify({ departmentId: deptId, name: "ECE-A", year: "2nd Year", semester: "1" })
   })).json();
   const secId = secRes.section.id;
 
   const stu1Create = await (await fetch(`${base}/api/admin/students`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
     body: JSON.stringify({
       rollNo: "24MAIL01",
-      name: "Mail Student One",
-      username: "mail.stu1@college.edu",
+      name: "Gmail Student One",
+      username: "stu1.spotqa@gmail.com",
       password: "InitialPass123",
       departmentId: deptId,
       sectionId: secId
@@ -1774,122 +1831,183 @@ test("CSV passwords, Admin student password change, and bidirectional Campus Mai
   })).json();
   const stu2Create = await (await fetch(`${base}/api/admin/students`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
     body: JSON.stringify({
       rollNo: "24MAIL02",
-      name: "Mail Student Two",
-      username: "mail.stu2@college.edu",
+      name: "Gmail Student Two",
+      username: "stu2.spotqa@gmail.com",
       password: "InitialPass123"
     })
   })).json();
   assert.ok(stu1Create.ok && stu2Create.ok);
+  assert.equal(stu1Create.student.roomCode, "", "Student must not receive a default roomCode");
+  assert.equal(stu2Create.student.roomCode, "", "Student must not receive a default roomCode");
 
-  // 1. Admin directly changes Student 1's password
+  // Admin changes Student 1 password
   const chgPassRes = await (await fetch(`${base}/api/admin/students/${encodeURIComponent(stu1Create.student.id)}/reset-password`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
     body: JSON.stringify({ newPassword: "ChangedPass999" })
   })).json();
   assert.ok(chgPassRes.ok);
-
   assert.equal((await fetch(`${base}/api/student/login`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Stu1" },
-    body: JSON.stringify({ username: "mail.stu1@college.edu", password: "InitialPass123" })
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotEmailTest-Stu1" },
+    body: JSON.stringify({ username: "stu1.spotqa@gmail.com", password: "InitialPass123" })
   })).status, 401);
-
-  const stu1Login = await (await fetch(`${base}/api/student/login`, {
+  assert.equal((await fetch(`${base}/api/student/login`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Stu1" },
-    body: JSON.stringify({ username: "mail.stu1@college.edu", password: "ChangedPass999" })
-  })).json();
-  const stu2Login = await (await fetch(`${base}/api/student/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": "SpotMailTest-Stu2" },
-    body: JSON.stringify({ username: "mail.stu2@college.edu", password: "InitialPass123" })
-  })).json();
-  assert.ok(stu1Login.ok && stu2Login.ok);
+    headers: { "Content-Type": "application/json", "User-Agent": "SpotEmailTest-Stu1" },
+    body: JSON.stringify({ username: "stu1.spotqa@gmail.com", password: "ChangedPass999" })
+  })).status, 200);
 
-  // 2. Admin mails ALL students
-  const mailAll = await (await fetch(`${base}/api/admin/mail`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
-    body: JSON.stringify({ scope: "all", subject: "Campus Notice All", body: "Orientation tomorrow at 9 AM." })
-  })).json();
-  assert.ok(mailAll.ok && mailAll.recipientCount >= 2);
+  // Start ephemeral local SMTP server to verify real SMTP delivery pipeline end-to-end
+  const capturedEmails = [];
+  const smtpServer = net.createServer((socket) => {
+    let stage = "cmd";
+    let current = { from: "", rcpt: [], data: "" };
+    let buf = "";
+    socket.write("220 localhost Spot-Mock-SMTP\r\n");
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      while (true) {
+        if (stage === "data") {
+          const endIdx = buf.indexOf("\r\n.\r\n");
+          if (endIdx < 0) break;
+          current.data = buf.slice(0, endIdx);
+          buf = buf.slice(endIdx + 5);
+          capturedEmails.push({ ...current });
+          current = { from: "", rcpt: [], data: "" };
+          stage = "cmd";
+          socket.write("250 2.0.0 OK queued\r\n");
+        } else {
+          const nl = buf.indexOf("\r\n");
+          if (nl < 0) break;
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 2);
+          const up = line.toUpperCase();
+          if (up.startsWith("EHLO") || up.startsWith("HELO")) {
+            socket.write("250-localhost\r\n250 AUTH PLAIN LOGIN\r\n");
+          } else if (up.startsWith("AUTH ")) {
+            socket.write("235 2.7.0 Authentication successful\r\n");
+          } else if (up.startsWith("MAIL FROM:")) {
+            current.from = line.slice(10).trim();
+            socket.write("250 2.1.0 OK\r\n");
+          } else if (up.startsWith("RCPT TO:")) {
+            current.rcpt.push(line.slice(8).trim());
+            socket.write("250 2.1.5 OK\r\n");
+          } else if (up === "DATA") {
+            stage = "data";
+            socket.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+          } else if (up === "QUIT") {
+            socket.write("221 2.0.0 Bye\r\n");
+            socket.end();
+          } else {
+            socket.write("250 OK\r\n");
+          }
+        }
+      }
+    });
+  });
 
-  // 3. Admin mails filtered GROUP (ECE-A / Semester 1) -> only Student 1 receives it
-  const mailGroup = await (await fetch(`${base}/api/admin/mail`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
-    body: JSON.stringify({
-      scope: "group",
-      departmentId: deptId,
-      semester: "1",
-      subject: "ECE Sem 1 Lab Schedule",
-      body: "Bring lab manual to Room 204."
-    })
-  })).json();
-  assert.ok(mailGroup.ok && mailGroup.recipientCount === 1);
+  await new Promise((resolve) => smtpServer.listen(0, "127.0.0.1", resolve));
+  const smtpPort = smtpServer.address().port;
 
-  // 4. Admin mails SELECTED student (Student 2 only) -> Student 1 must NOT see it
-  const mailSel = await (await fetch(`${base}/api/admin/mail`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
-    body: JSON.stringify({
-      scope: "selected",
-      studentIds: [stu2Create.student.id],
-      subject: "Private Notice for Student Two",
-      body: "Please meet advisor at 3 PM."
-    })
-  })).json();
-  assert.ok(mailSel.ok && mailSel.recipientCount === 1);
+  const prevEnv = {
+    SMTP_HOST: process.env.SMTP_HOST,
+    SMTP_PORT: process.env.SMTP_PORT,
+    SMTP_USER: process.env.SMTP_USER,
+    SMTP_PASS: process.env.SMTP_PASS
+  };
+  delete process.env.SMTP_HOST;
+  delete process.env.SMTP_PORT;
+  delete process.env.SMTP_USER;
+  delete process.env.SMTP_PASS;
 
-  const stu1Inbox = await (await fetch(`${base}/api/student/mail`, {
-    headers: { "X-Student-Token": stu1Login.token, "User-Agent": "SpotMailTest-Stu1" }
-  })).json();
-  const stu2Inbox = await (await fetch(`${base}/api/student/mail`, {
-    headers: { "X-Student-Token": stu2Login.token, "User-Agent": "SpotMailTest-Stu2" }
-  })).json();
+  try {
+    // Without saved App Password, send-email rejects cleanly with 400
+    const noCfgRes = await fetch(`${base}/api/admin/send-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+      body: JSON.stringify({ scope: "all", subject: "Missing Pass Test", body: "Hello students." })
+    });
+    assert.equal(noCfgRes.status, 400);
 
-  assert.ok(stu1Inbox.inbox.some((m) => m.subject === "Campus Notice All"));
-  assert.ok(stu1Inbox.inbox.some((m) => m.subject === "ECE Sem 1 Lab Schedule"));
-  assert.ok(!stu1Inbox.inbox.some((m) => m.subject === "Private Notice for Student Two"), "Student 1 must NOT see Student 2's private mail");
+    // Admin saves own sender email + App Password pointing at local mock SMTP
+    const saveCfgRes = await (await fetch(`${base}/api/admin/email-config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+      body: JSON.stringify({
+        senderEmail: "admin.owner@gmail.com",
+        appPassword: "mock-app-password-16",
+        smtpHost: "127.0.0.1",
+        smtpPort,
+        smtpTls: false
+      })
+    })).json();
+    assert.ok(saveCfgRes.ok && saveCfgRes.smtpConfig.configured && saveCfgRes.smtpConfig.senderEmail === "admin.owner@gmail.com");
+    assert.equal(saveCfgRes.smtpConfig.pass, undefined, "Saved SMTP password must never be sent back to client");
 
-  assert.ok(stu2Inbox.inbox.some((m) => m.subject === "Campus Notice All"));
-  assert.ok(!stu2Inbox.inbox.some((m) => m.subject === "ECE Sem 1 Lab Schedule"), "Student 2 must NOT see ECE group mail");
-  assert.ok(stu2Inbox.inbox.some((m) => m.subject === "Private Notice for Student Two"));
+    // 1. Send email to ALL students
+    const sendAllRes = await (await fetch(`${base}/api/admin/send-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+      body: JSON.stringify({
+        scope: "all",
+        subject: "Semester Welcome Gmail",
+        body: "Classes begin Monday at 9 AM."
+      })
+    })).json();
+    assert.ok(sendAllRes.ok && sendAllRes.sent >= 2 && sendAllRes.fromEmail === "admin.owner@gmail.com");
+    assert.ok(capturedEmails.some((m) => m.from.includes("admin.owner@gmail.com") && m.rcpt.some((r) => r.includes("stu1.spotqa@gmail.com"))));
+    assert.ok(capturedEmails.some((m) => m.rcpt.some((r) => r.includes("stu2.spotqa@gmail.com")) && m.data.includes("Classes begin Monday")));
 
-  // Student 1 cannot mark Student 2's private mail as read (404)
-  assert.equal((await fetch(`${base}/api/student/mail/${encodeURIComponent(mailSel.mail.id)}/read`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Student-Token": stu1Login.token, "User-Agent": "SpotMailTest-Stu1" },
-    body: "{}"
-  })).status, 404);
+    // 2. Send email to GROUP (ECE Sem 1) -> delivers ONLY to Student 1's Gmail
+    const beforeGroupCount = capturedEmails.length;
+    const sendGroupRes = await (await fetch(`${base}/api/admin/send-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+      body: JSON.stringify({
+        scope: "group",
+        departmentId: deptId,
+        semester: "1",
+        subject: "ECE Sem 1 Lab Gmail",
+        body: "Lab manual required."
+      })
+    })).json();
+    assert.ok(sendGroupRes.ok && sendGroupRes.sent === 1);
+    const groupMsgs = capturedEmails.slice(beforeGroupCount);
+    assert.equal(groupMsgs.length, 1);
+    assert.ok(groupMsgs[0].rcpt.some((r) => r.includes("stu1.spotqa@gmail.com")));
 
-  // 5. Student 1 sends mail to Admin -> Admin sees it, marks read, Student 2 cannot see Student 1's sent mail
-  const stuToAdm = await (await fetch(`${base}/api/student/mail`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Student-Token": stu1Login.token, "User-Agent": "SpotMailTest-Stu1" },
-    body: JSON.stringify({ subject: "Lab Leave Request", body: "Requesting leave for hackathon on Friday." })
-  })).json();
-  assert.ok(stuToAdm.ok && stuToAdm.mail.id);
+    // 3. Send email to SELECTED student (Student 2 only)
+    const beforeSelCount = capturedEmails.length;
+    const sendSelRes = await (await fetch(`${base}/api/admin/send-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+      body: JSON.stringify({
+        scope: "selected",
+        studentIds: [stu2Create.student.id],
+        subject: "Personal Notice Student Two",
+        body: "Meet advisor at 3 PM."
+      })
+    })).json();
+    assert.ok(sendSelRes.ok && sendSelRes.sent === 1);
+    const selMsgs = capturedEmails.slice(beforeSelCount);
+    assert.equal(selMsgs.length, 1);
+    assert.ok(selMsgs[0].rcpt.some((r) => r.includes("stu2.spotqa@gmail.com")));
 
-  const admMailList = await (await fetch(`${base}/api/admin/mail`, {
-    headers: { "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" }
-  })).json();
-  const receivedFromStu1 = admMailList.inbox.find((m) => m.id === stuToAdm.mail.id);
-  assert.ok(receivedFromStu1 && receivedFromStu1.unread === true && receivedFromStu1.senderRollNo === "24MAIL01");
-
-  const markAdmRead = await (await fetch(`${base}/api/admin/mail/${encodeURIComponent(stuToAdm.mail.id)}/read`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotMailTest-Admin" },
-    body: "{}"
-  })).json();
-  assert.ok(markAdmRead.ok && markAdmRead.mailData.inbox.find((m) => m.id === stuToAdm.mail.id).unread === false);
-
-  const stu2CheckSent = await (await fetch(`${base}/api/student/mail`, {
-    headers: { "X-Student-Token": stu2Login.token, "User-Agent": "SpotMailTest-Stu2" }
-  })).json();
-  assert.ok(!stu2CheckSent.sent.some((m) => m.id === stuToAdm.mail.id), "Student 2 must NOT see Student 1's sent mail");
+    // Clear saved password -> subsequent send returns 400
+    const clrRes = await (await fetch(`${base}/api/admin/email-config`, {
+      method: "DELETE",
+      headers: { "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" }
+    })).json();
+    assert.ok(clrRes.ok && clrRes.smtpConfig.configured === false);
+  } finally {
+    await new Promise((resolve) => smtpServer.close(resolve));
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

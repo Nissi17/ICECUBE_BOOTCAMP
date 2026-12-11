@@ -419,6 +419,7 @@ function loadDb() {
           : [],
         departments: Array.isArray(parsed.departments) ? parsed.departments : [],
         sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+        subjects: Array.isArray(parsed.subjects) ? parsed.subjects : [],
         faculties: Array.isArray(parsed.faculties)
           ? parsed.faculties.map(({ code: _legacyCode, ...rest }) => rest)
           : [],
@@ -432,7 +433,7 @@ function loadDb() {
         facultySessions: Array.isArray(parsed.facultySessions) ? parsed.facultySessions : [],
         facultyLogs: Array.isArray(parsed.facultyLogs) ? parsed.facultyLogs : [],
         passwordResetRequests: Array.isArray(parsed.passwordResetRequests) ? parsed.passwordResetRequests : [],
-        mails: Array.isArray(parsed.mails) ? parsed.mails : [],
+        emailLogs: Array.isArray(parsed.emailLogs) ? parsed.emailLogs : [],
         roomsState: parsed.roomsState && typeof parsed.roomsState === "object" ? parsed.roomsState : {}
       };
     }
@@ -441,6 +442,7 @@ function loadDb() {
     admins: [],
     departments: [],
     sections: [],
+    subjects: [],
     faculties: [],
     students: [],
     classes: [],
@@ -450,7 +452,7 @@ function loadDb() {
     facultySessions: [],
     facultyLogs: [],
     passwordResetRequests: [],
-    mails: [],
+    emailLogs: [],
     roomsState: {}
   };
 }
@@ -604,6 +606,7 @@ function saveDb() {
       admins: db.admins,
       departments: db.departments,
       sections: db.sections,
+      subjects: Array.isArray(db.subjects) ? db.subjects : [],
       faculties: db.faculties.map(({ code: _c, ...f }) => f),
       students: db.students,
       classes: db.classes.map(({ facultyCode: _fc, ...c }) => c),
@@ -613,7 +616,7 @@ function saveDb() {
       facultySessions: validFacultySessions,
       facultyLogs: db.facultyLogs.slice(-500),
       passwordResetRequests: db.passwordResetRequests.slice(-200),
-      mails: (Array.isArray(db.mails) ? db.mails : []).slice(0, 500),
+      emailLogs: (Array.isArray(db.emailLogs) ? db.emailLogs : []).slice(0, 200),
       roomsState
     };
     const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
@@ -1768,6 +1771,29 @@ function requireAdmin(req, res, bodyToken) {
   return admin;
 }
 
+function normalizeSubjects(raw) {
+  let parts = [];
+  if (Array.isArray(raw)) {
+    parts = raw.map((x) => (typeof x === "string" || typeof x === "number" ? String(x) : ""));
+  } else if (typeof raw === "string") {
+    parts = raw.split(/[,;\n]+/);
+  } else {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    const clean = part.trim().replace(/\s+/g, " ").slice(0, 60);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 function normalizeYear(raw) {
   if (typeof raw !== "string" && typeof raw !== "number") return "";
   const cleaned = String(raw).trim().replace(/\s+/g, " ");
@@ -1890,6 +1916,7 @@ function sanitizeFaculty(f) {
     departmentId: dept ? dept.id : "",
     departmentName: dept ? dept.name : "",
     department: deptName,
+    subjects: Array.isArray(f.subjects) ? f.subjects : normalizeSubjects(f.subjects),
     year: f.year || "",
     semester: f.semester || "",
     username: f.username,
@@ -1930,22 +1957,77 @@ function getStudentEffectiveMeta(stu) {
   };
 }
 
-async function sendSmtpMailIfConfigured({ recipients = [], subject = "", body = "", replyTo = "" }) {
-  const host = (process.env.SMTP_HOST || "").trim();
-  const user = (process.env.SMTP_USER || "").trim();
-  const pass = (process.env.SMTP_PASS || "").trim();
+const adminSmtpConfigs = new Map(); // adminId -> { host, port, user, pass, tls, updatedAt }
+
+function isValidSmtpHost(host) {
+  return typeof host === "string" && /^[a-z0-9.-]{1,120}$/i.test(host.trim());
+}
+
+function resolveAdminSmtpConfig(adminId = "", overrides = null) {
+  const adminObj = adminId ? db.admins.find((a) => a.id === adminId) : null;
+  const saved = adminId ? adminSmtpConfigs.get(adminId) : null;
+  const envUser = (process.env.SMTP_USER || "").trim();
+  const envPass = (process.env.SMTP_PASS || "").trim();
+  const envHost = (process.env.SMTP_HOST || "").trim();
+  const envPort = Number(process.env.SMTP_PORT || "587") || 587;
+  const envTls = String(process.env.SMTP_TLS || "1").trim() !== "0";
+
+  const user = String(
+    (overrides && overrides.senderEmail) ||
+    (saved && saved.user) ||
+    envUser ||
+    (adminObj && String(adminObj.username || "").includes("@") ? adminObj.username : "")
+  ).trim();
+  const pass = String(
+    (overrides && overrides.appPassword) ||
+    (saved && saved.pass) ||
+    envPass ||
+    ""
+  ).trim();
+  const rawHost = String(
+    (overrides && overrides.smtpHost) ||
+    (saved && saved.host) ||
+    envHost ||
+    (user.toLowerCase().endsWith("@gmail.com") || user.toLowerCase().endsWith("@googlemail.com") ? "smtp.gmail.com" : "smtp.gmail.com")
+  ).trim();
+  const host = isValidSmtpHost(rawHost) ? rawHost : "smtp.gmail.com";
+  const rawPort = Number((overrides && overrides.smtpPort) || (saved && saved.port) || envPort || 587);
+  const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 587;
+  const tls = overrides && overrides.smtpTls !== undefined
+    ? Boolean(overrides.smtpTls)
+    : (saved ? saved.tls : envTls);
+
+  return {
+    configured: Boolean(user && pass && user.includes("@")),
+    host,
+    port,
+    tls,
+    senderEmail: user,
+    fromName: adminObj ? adminObj.name : "Spot Admin",
+    source: (saved && saved.pass) ? "admin_session" : (envUser && envPass ? "env" : "none"),
+    pass
+  };
+}
+
+async function sendSmtpEmail({ smtp, recipients = [], subject = "", body = "", replyTo = "" }) {
   const emailTargets = Array.from(new Set(
     (Array.isArray(recipients) ? recipients : []).map((r) => String(r || "").trim()).filter((r) => r.includes("@"))
   ));
-  if (!host || !user || !pass) {
-    return { configured: false, attempted: emailTargets.length, sent: 0, failed: 0 };
+  if (!smtp || !smtp.configured) {
+    return {
+      configured: false,
+      attempted: emailTargets.length,
+      sent: 0,
+      failed: emailTargets.length,
+      error: "Gmail / SMTP App Password is not configured yet."
+    };
   }
   if (emailTargets.length === 0) {
-    return { configured: true, attempted: 0, sent: 0, failed: 0 };
+    return { configured: true, attempted: 0, sent: 0, failed: 0, error: "No valid student email addresses found." };
   }
   const mailScript = path.join(__dirname, "SmartDataExtractor", "backend", "send_mail.py");
   if (!fs.existsSync(mailScript)) {
-    return { configured: false, attempted: emailTargets.length, sent: 0, failed: 0 };
+    return { configured: false, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Email sender script missing." };
   }
   const pythonBin = process.env.PYTHON_BIN || "python";
   return new Promise((resolve) => {
@@ -1958,111 +2040,56 @@ async function sendSmtpMailIfConfigured({ recipients = [], subject = "", body = 
       let stdout = "";
       const timer = setTimeout(() => {
         try { proc.kill(); } catch (_) {}
-        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
-      }, 15000);
+        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "SMTP connection timed out." });
+      }, 25000);
       proc.stdout.on("data", (c) => { stdout += c.toString("utf8"); });
       proc.on("error", () => {
         clearTimeout(timer);
-        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Failed to launch email sender." });
       });
       proc.on("close", () => {
         clearTimeout(timer);
         try {
-          const parsed = JSON.parse(stdout.trim());
-          resolve(parsed);
+          resolve(JSON.parse(stdout.trim()));
         } catch (_) {
-          resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+          resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Unexpected email sender response." });
         }
       });
-      proc.stdin.write(JSON.stringify({ recipients: emailTargets, subject, body, replyTo }));
+      proc.stdin.write(JSON.stringify({
+        smtpHost: smtp.host,
+        smtpPort: smtp.port,
+        smtpUser: smtp.senderEmail,
+        smtpPass: smtp.pass,
+        smtpTls: smtp.tls ? "1" : "0",
+        fromEmail: smtp.senderEmail,
+        fromName: smtp.fromName,
+        recipients: emailTargets,
+        subject,
+        body,
+        replyTo: replyTo || smtp.senderEmail
+      }));
       proc.stdin.end();
     } catch (_) {
-      resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length });
+      resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Email dispatch failed." });
     }
   });
 }
 
-function buildAdminMailPayload(adminId = "") {
-  const allMails = Array.isArray(db.mails) ? db.mails : [];
-  const inbox = allMails
-    .filter((m) => m.direction === "student_to_admin" && (!Array.isArray(m.recipientIds) || m.recipientIds.length === 0 || !adminId || m.recipientIds.includes(adminId)))
+function buildAdminEmailPayload(adminId = "") {
+  const smtp = resolveAdminSmtpConfig(adminId);
+  const { pass: _hiddenPass, ...publicSmtp } = smtp;
+  const sent = (Array.isArray(db.emailLogs) ? db.emailLogs : [])
     .slice()
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-    .slice(0, 120)
-    .map((m) => ({
-      id: m.id,
-      senderId: m.senderId,
-      senderName: m.senderName,
-      senderUsername: m.senderUsername,
-      senderRollNo: m.senderRollNo || "",
-      subject: m.subject,
-      body: m.body,
-      recipientSummary: Array.isArray(m.recipientLabels) && m.recipientLabels.length ? m.recipientLabels.join(", ") : "All Admins",
-      unread: adminId ? !(Array.isArray(m.readBy) && m.readBy.includes(adminId)) : !(Array.isArray(m.readBy) && m.readBy.length > 0),
-      smtpSummary: m.smtpSummary || null,
-      createdAt: m.createdAt
-    }));
-  const sent = allMails
-    .filter((m) => m.direction === "admin_to_student")
-    .slice()
-    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-    .slice(0, 120)
-    .map((m) => ({
-      id: m.id,
-      senderName: m.senderName,
-      scope: m.scope,
-      recipientCount: Array.isArray(m.recipientIds) ? m.recipientIds.length : 0,
-      recipientSummary: Array.isArray(m.recipientLabels) && m.recipientLabels.length ? m.recipientLabels.join(", ") : (m.groupLabel || m.scope),
-      subject: m.subject,
-      body: m.body,
-      smtpSummary: m.smtpSummary || null,
-      createdAt: m.createdAt
-    }));
-  const unreadCount = inbox.filter((m) => m.unread).length;
-  return { inbox, sent, unreadCount };
-}
-
-function buildStudentMailPayload(stuRecord) {
-  const allMails = Array.isArray(db.mails) ? db.mails : [];
-  const inbox = allMails
-    .filter((m) => m.direction === "admin_to_student" && (m.scope === "all" || (Array.isArray(m.recipientIds) && m.recipientIds.includes(stuRecord.id))))
-    .slice()
-    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-    .slice(0, 100)
-    .map((m) => ({
-      id: m.id,
-      senderName: m.senderName || "Admin",
-      scope: m.scope,
-      recipientSummary: m.scope === "all" ? "All Students" : (m.scope === "group" ? (m.groupLabel || "Class Group") : "Personal Message"),
-      subject: m.subject,
-      body: m.body,
-      unread: !(Array.isArray(m.readBy) && m.readBy.includes(stuRecord.id)),
-      createdAt: m.createdAt
-    }));
-  const sent = allMails
-    .filter((m) => m.direction === "student_to_admin" && m.senderId === stuRecord.id)
-    .slice()
-    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-    .slice(0, 100)
-    .map((m) => ({
-      id: m.id,
-      recipientSummary: Array.isArray(m.recipientLabels) && m.recipientLabels.length ? m.recipientLabels.join(", ") : "All Admins",
-      subject: m.subject,
-      body: m.body,
-      smtpSummary: m.smtpSummary || null,
-      createdAt: m.createdAt
-    }));
-  const unreadCount = inbox.filter((m) => m.unread).length;
-  const admins = db.admins.map((a) => ({
-    id: a.id,
-    name: a.name,
-    collegeName: a.collegeName || "College Campus"
-  }));
-  return { inbox, sent, unreadCount, admins };
+    .slice(0, 80);
+  return {
+    smtpConfig: publicSmtp,
+    sent
+  };
 }
 
 function buildAdminDashboardPayload(adminId = "") {
-  const mailSummary = buildAdminMailPayload(adminId);
+  const emailData = buildAdminEmailPayload(adminId);
   return {
     admins: db.admins.map((a) => ({
       id: a.id,
@@ -2073,16 +2100,38 @@ function buildAdminDashboardPayload(adminId = "") {
       assignedBy: a.assignedBy || "Sign-up",
       createdAt: a.createdAt
     })),
-    departments: db.departments.map((d) => ({
-      id: d.id,
-      name: d.name,
-      code: d.code || "",
-      createdBy: d.createdBy || "Admin",
-      createdAt: d.createdAt,
-      sectionCount: db.sections.filter((sec) => sec.departmentId === d.id).length,
-      facultyCount: db.faculties.filter((f) => f.departmentId === d.id).length,
-      studentCount: db.students.filter((st) => st.departmentId === d.id).length
-    })),
+    departments: db.departments.map((d) => {
+      const dName = d.name.trim().toLowerCase();
+      const dCode = (d.code || "").trim().toLowerCase();
+      return {
+        id: d.id,
+        name: d.name,
+        code: d.code || "",
+        createdBy: d.createdBy || "Admin",
+        createdAt: d.createdAt,
+        sectionCount: db.sections.filter((sec) => sec.departmentId === d.id).length,
+        facultyCount: db.faculties.filter((f) =>
+          f.departmentId === d.id ||
+          (!f.departmentId && f.department && (
+            f.department.trim().toLowerCase() === dName ||
+            (dCode && f.department.trim().toLowerCase() === dCode)
+          ))
+        ).length,
+        studentCount: db.students.filter((st) => st.departmentId === d.id).length
+      };
+    }),
+    subjects: (Array.isArray(db.subjects) ? db.subjects : []).map((sub) => {
+      const dept = sub.departmentId ? db.departments.find((d) => d.id === sub.departmentId) : null;
+      return {
+        id: sub.id,
+        name: sub.name,
+        code: sub.code || "",
+        departmentId: dept ? dept.id : "",
+        departmentName: dept ? dept.name : "",
+        createdBy: sub.createdBy || "Admin",
+        createdAt: sub.createdAt
+      };
+    }),
     sections: db.sections.map((sec) => {
       const dept = db.departments.find((d) => d.id === sec.departmentId);
       return {
@@ -2123,8 +2172,7 @@ function buildAdminDashboardPayload(adminId = "") {
       .filter((r) => r.status === "pending")
       .slice()
       .sort((a, b) => (b.requestedAt || 0) - (a.requestedAt || 0)),
-    unreadMailCount: mailSummary.unreadCount,
-    mailData: mailSummary
+    emailData
   };
 }
 
@@ -2613,7 +2661,7 @@ const server = http.createServer(async (req, res) => {
       json(res, 403, { error: "Admin ID does not match your authenticated account." });
       return;
     }
-    json(res, 200, buildAdminDashboardPayload());
+    json(res, 200, buildAdminDashboardPayload(admin.adminId));
     return;
   }
 
@@ -2745,6 +2793,7 @@ const server = http.createServer(async (req, res) => {
         name,
         departmentId,
         department,
+        subjects: normalizeSubjects(body.subjects),
         year: normalizeYear(body.year),
         semester: semCheck.value,
         username,
@@ -2820,6 +2869,10 @@ const server = http.createServer(async (req, res) => {
         const matched = db.departments.find((d) => d.name.toLowerCase() === textDept.toLowerCase() || (d.code && d.code.toLowerCase() === textDept.toLowerCase()));
         target.departmentId = matched ? matched.id : "";
         target.department = matched ? matched.name : textDept;
+      }
+
+      if (body.subjects !== undefined) {
+        target.subjects = normalizeSubjects(body.subjects);
       }
 
       if (body.year !== undefined) {
@@ -3066,6 +3119,119 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Admin CRUD for Subjects
+  if (req.method === "POST" && pathname === "/api/admin/subjects") {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const name = validateName(body.name, 2, 60);
+      const code = (requireString(body.code) || "").trim().toUpperCase().slice(0, 20);
+      const departmentId = (requireString(body.departmentId) || "").trim();
+      if (!name) {
+        json(res, 400, { error: "Subject name must be 2–60 characters." });
+        return;
+      }
+      let linkedDeptId = "";
+      if (departmentId) {
+        const dept = db.departments.find((d) => d.id === departmentId);
+        if (!dept) {
+          json(res, 404, { error: "Selected department not found." });
+          return;
+        }
+        linkedDeptId = dept.id;
+      }
+      if (!Array.isArray(db.subjects)) db.subjects = [];
+      if (db.subjects.some((s) =>
+        s.name.toLowerCase() === name.toLowerCase() &&
+        (s.departmentId || "") === linkedDeptId
+      )) {
+        json(res, 409, { error: "A subject with this name already exists." });
+        return;
+      }
+      const subject = {
+        id: crypto.randomBytes(6).toString("hex"),
+        name,
+        code,
+        departmentId: linkedDeptId,
+        createdBy: admin.name,
+        createdAt: Date.now()
+      };
+      db.subjects.push(subject);
+      saveDb();
+      json(res, 201, { ok: true, subject, dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  const subjectMatch = pathname.match(/^\/api\/admin\/subjects\/([a-f0-9]+)$/);
+  if (req.method === "PUT" && subjectMatch) {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      if (!Array.isArray(db.subjects)) db.subjects = [];
+      const sub = db.subjects.find((s) => s.id === subjectMatch[1]);
+      if (!sub) {
+        json(res, 404, { error: "Subject not found." });
+        return;
+      }
+      const name = body.name !== undefined ? validateName(body.name, 2, 60) : sub.name;
+      const code = body.code !== undefined ? (requireString(body.code) || "").trim().toUpperCase().slice(0, 20) : (sub.code || "");
+      let linkedDeptId = sub.departmentId || "";
+      if (body.departmentId !== undefined) {
+        const nextDeptId = (requireString(body.departmentId) || "").trim();
+        if (nextDeptId) {
+          const dept = db.departments.find((d) => d.id === nextDeptId);
+          if (!dept) {
+            json(res, 404, { error: "Selected department not found." });
+            return;
+          }
+          linkedDeptId = dept.id;
+        } else {
+          linkedDeptId = "";
+        }
+      }
+      if (!name) {
+        json(res, 400, { error: "Subject name must be 2–60 characters." });
+        return;
+      }
+      if (db.subjects.some((s) =>
+        s.id !== sub.id &&
+        s.name.toLowerCase() === name.toLowerCase() &&
+        (s.departmentId || "") === linkedDeptId
+      )) {
+        json(res, 409, { error: "Another subject with this name already exists." });
+        return;
+      }
+      sub.name = name;
+      sub.code = code;
+      sub.departmentId = linkedDeptId;
+      saveDb();
+      json(res, 200, { ok: true, subject: sub, dashboard: buildAdminDashboardPayload() });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "DELETE" && subjectMatch) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    if (!Array.isArray(db.subjects)) db.subjects = [];
+    const sub = db.subjects.find((s) => s.id === subjectMatch[1]);
+    if (!sub) {
+      json(res, 404, { error: "Subject not found." });
+      return;
+    }
+    db.subjects = db.subjects.filter((s) => s.id !== sub.id);
+    saveDb();
+    json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
+    return;
+  }
+
   if (req.method === "POST" && pathname === "/api/admin/sections") {
     try {
       const body = await parseJsonBody(req);
@@ -3305,6 +3471,10 @@ const server = http.createServer(async (req, res) => {
         target.sectionId = nextSecId;
       }
 
+      if (body.subjects !== undefined) {
+        target.subjects = normalizeSubjects(body.subjects);
+      }
+
       if (body.year !== undefined) {
         target.year = normalizeYear(body.year);
       }
@@ -3437,34 +3607,88 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Admin Campus Mail: View Inbox & Sent History
-  if (req.method === "GET" && pathname === "/api/admin/mail") {
+  // Admin Email Config & Delivery History (Real Gmail / SMTP Inbox Delivery)
+  if (req.method === "GET" && pathname === "/api/admin/email-config") {
     const admin = requireAdmin(req, res);
     if (!admin) return;
-    json(res, 200, { ok: true, ...buildAdminMailPayload(admin.adminId) });
+    json(res, 200, { ok: true, ...buildAdminEmailPayload(admin.adminId) });
     return;
   }
 
-  // Admin Campus Mail: Send mail to All Students, a Group (Dept/Year/Sem/Section), or Particular Student(s)
-  if (req.method === "POST" && pathname === "/api/admin/mail") {
+  if (req.method === "POST" && pathname === "/api/admin/email-config") {
+    try {
+      const body = await parseJsonBody(req);
+      const admin = requireAdmin(req, res, body.adminToken);
+      if (!admin) return;
+      const senderEmail = normalizeUsername(body.senderEmail || admin.username);
+      if (!senderEmail || !senderEmail.includes("@")) {
+        json(res, 400, { error: "Enter a valid sender email address (e.g. yourname@gmail.com)." });
+        return;
+      }
+      const rawPass = requireString(body.appPassword);
+      const appPassword = rawPass ? rawPass.trim() : "";
+      if (appPassword.length < 4 || appPassword.length > 128) {
+        json(res, 400, { error: "Enter a valid Gmail / SMTP App Password." });
+        return;
+      }
+      const rawHost = body.smtpHost !== undefined ? String(body.smtpHost).trim() : "";
+      const defaultHost = senderEmail.endsWith("@gmail.com") || senderEmail.endsWith("@googlemail.com")
+        ? "smtp.gmail.com"
+        : "smtp.gmail.com";
+      const host = rawHost || defaultHost;
+      if (!isValidSmtpHost(host)) {
+        json(res, 400, { error: "Enter a valid SMTP hostname (e.g. smtp.gmail.com)." });
+        return;
+      }
+      const port = body.smtpPort !== undefined && String(body.smtpPort).trim() ? Number(body.smtpPort) : 587;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        json(res, 400, { error: "SMTP port must be between 1 and 65535 (e.g. 587)." });
+        return;
+      }
+      const tls = body.smtpTls !== false;
+      adminSmtpConfigs.set(admin.adminId, {
+        host,
+        port,
+        tls,
+        user: senderEmail,
+        pass: appPassword,
+        updatedAt: Date.now()
+      });
+      json(res, 200, { ok: true, ...buildAdminEmailPayload(admin.adminId) });
+    } catch (err) {
+      json(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "DELETE" && pathname === "/api/admin/email-config") {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    adminSmtpConfigs.delete(admin.adminId);
+    json(res, 200, { ok: true, ...buildAdminEmailPayload(admin.adminId) });
+    return;
+  }
+
+  // Admin sends real email directly to students' Gmail / email accounts
+  if (req.method === "POST" && pathname === "/api/admin/send-email") {
     try {
       const body = await parseJsonBody(req, 64 * 1024);
       const admin = requireAdmin(req, res, body.adminToken);
       if (!admin) return;
       const scope = String(body.scope || "all").trim().toLowerCase();
       if (!["all", "group", "selected"].includes(scope)) {
-        json(res, 400, { error: "Invalid mail recipient scope." });
+        json(res, 400, { error: "Invalid email recipient scope." });
         return;
       }
       const subject = validateName(body.subject, 2, 140);
       if (!subject) {
-        json(res, 400, { error: "Mail subject must be 2–140 characters." });
+        json(res, 400, { error: "Email subject must be 2–140 characters." });
         return;
       }
       const rawBody = requireString(body.body);
-      const mailBody = rawBody ? rawBody.trim().slice(0, 4000) : "";
-      if (mailBody.length < 2) {
-        json(res, 400, { error: "Mail message must be at least 2 characters." });
+      const emailBody = rawBody ? rawBody.trim().slice(0, 4000) : "";
+      if (emailBody.length < 2) {
+        json(res, 400, { error: "Email message must be at least 2 characters." });
         return;
       }
 
@@ -3475,11 +3699,10 @@ const server = http.createServer(async (req, res) => {
       if (scope === "all") {
         targets = db.students.slice();
         if (targets.length === 0) {
-          json(res, 400, { error: "No students registered yet to receive mail." });
+          json(res, 400, { error: "No students registered yet." });
           return;
         }
-        groupLabel = `All Students (${targets.length})`;
-        recipientLabels = [groupLabel];
+        groupLabel = "All Students";
       } else if (scope === "group") {
         const deptId = (requireString(body.departmentId) || "").trim();
         const sectionId = (requireString(body.sectionId) || "").trim();
@@ -3520,8 +3743,7 @@ const server = http.createServer(async (req, res) => {
           const sObj = db.sections.find((s) => s.id === sectionId);
           if (sObj) parts.push(sObj.name);
         }
-        groupLabel = `${parts.join(" · ") || "Filtered Group"} (${targets.length})`;
-        recipientLabels = [groupLabel];
+        groupLabel = parts.join(" · ") || "Filtered Group";
       } else {
         const rawIds = Array.isArray(body.studentIds) ? body.studentIds.map((x) => String(x || "").trim()).filter(Boolean) : [];
         const rawRolls = Array.isArray(body.rollNos) ? body.rollNos.map((x) => normalizeRollNo(x)).filter(Boolean) : [];
@@ -3532,71 +3754,78 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: "Select at least one student recipient." });
           return;
         }
-        recipientLabels = targets.slice(0, 6).map((s) => `${s.rollNo} · ${s.name}`);
-        if (targets.length > 6) {
-          recipientLabels.push(`+${targets.length - 6} more`);
-        }
       }
 
-      const smtpSummary = await sendSmtpMailIfConfigured({
-        recipients: targets.map((s) => s.username),
-        subject,
-        body: mailBody,
-        replyTo: admin.username
-      });
-
-      const mailEntry = {
-        id: crypto.randomBytes(6).toString("hex"),
-        direction: "admin_to_student",
-        senderRole: "admin",
-        senderId: admin.adminId,
-        senderName: admin.name,
-        senderUsername: admin.username,
-        senderRollNo: "",
-        scope,
-        groupLabel,
-        recipientIds: targets.map((s) => s.id),
-        recipientLabels,
-        subject,
-        body: mailBody,
-        readBy: [],
-        smtpSummary,
-        createdAt: Date.now()
-      };
-      db.mails.unshift(mailEntry);
-      if (db.mails.length > 500) db.mails.length = 500;
-      saveDb();
-
-      json(res, 201, {
-        ok: true,
-        mail: mailEntry,
-        recipientCount: targets.length,
-        smtpSummary,
-        mailData: buildAdminMailPayload(admin.adminId)
-      });
-    } catch (err) {
-      json(res, 400, { error: err.message });
-    }
-    return;
-  }
-
-  const admMailReadMatch = pathname.match(/^\/api\/admin\/mail\/([a-f0-9]+)\/read$/);
-  if (req.method === "POST" && admMailReadMatch) {
-    try {
-      const body = await parseJsonBody(req);
-      const admin = requireAdmin(req, res, body.adminToken);
-      if (!admin) return;
-      const mail = db.mails.find((m) => m.id === admMailReadMatch[1] && m.direction === "student_to_admin");
-      if (!mail) {
-        json(res, 404, { error: "Mail not found." });
+      const emailRecipients = targets.filter((s) => String(s.username || "").includes("@"));
+      const skippedNonEmail = targets.length - emailRecipients.length;
+      if (emailRecipients.length === 0) {
+        json(res, 400, { error: "None of the selected students have a valid Gmail/email address registered." });
         return;
       }
-      if (!Array.isArray(mail.readBy)) mail.readBy = [];
-      if (!mail.readBy.includes(admin.adminId)) {
-        mail.readBy.push(admin.adminId);
-        saveDb();
+
+      const smtp = resolveAdminSmtpConfig(admin.adminId, {
+        senderEmail: typeof body.senderEmail === "string" ? body.senderEmail.trim() : undefined,
+        appPassword: typeof body.appPassword === "string" ? body.appPassword.trim() : undefined,
+        smtpHost: typeof body.smtpHost === "string" ? body.smtpHost.trim() : undefined,
+        smtpPort: body.smtpPort,
+        smtpTls: body.smtpTls
+      });
+      if (!smtp.configured) {
+        json(res, 400, {
+          error: "Enter your Gmail / email App Password in Sender Email Settings (or set SMTP_USER & SMTP_PASS in .env) to deliver emails to students' inboxes."
+        });
+        return;
       }
-      json(res, 200, { ok: true, mailData: buildAdminMailPayload(admin.adminId) });
+
+      const smtpResult = await sendSmtpEmail({
+        smtp,
+        recipients: emailRecipients.map((s) => s.username),
+        subject,
+        body: emailBody,
+        replyTo: smtp.senderEmail
+      });
+
+      if (!smtpResult.sent || smtpResult.sent === 0) {
+        json(res, 502, {
+          error: smtpResult.error || "Failed to deliver email via SMTP. Verify your Gmail address and App Password."
+        });
+        return;
+      }
+
+      if (scope === "selected") {
+        recipientLabels = emailRecipients.slice(0, 6).map((s) => `${s.rollNo} · ${s.username}`);
+        if (emailRecipients.length > 6) recipientLabels.push(`+${emailRecipients.length - 6} more`);
+      } else {
+        recipientLabels = [`${groupLabel} (${emailRecipients.length})`];
+      }
+
+      const logEntry = {
+        id: crypto.randomBytes(6).toString("hex"),
+        fromEmail: smtp.senderEmail,
+        senderName: admin.name,
+        scope,
+        recipientSummary: recipientLabels.join(", "),
+        recipientCount: emailRecipients.length,
+        sent: smtpResult.sent,
+        failed: smtpResult.failed || 0,
+        skippedNonEmail,
+        subject,
+        bodyPreview: emailBody.slice(0, 260),
+        createdAt: Date.now()
+      };
+      db.emailLogs.unshift(logEntry);
+      if (db.emailLogs.length > 200) db.emailLogs.length = 200;
+      saveDb();
+
+      json(res, 200, {
+        ok: true,
+        sent: smtpResult.sent,
+        attempted: smtpResult.attempted,
+        failed: smtpResult.failed || 0,
+        skippedNonEmail,
+        fromEmail: smtp.senderEmail,
+        emailData: buildAdminEmailPayload(admin.adminId)
+      });
     } catch (err) {
       json(res, 400, { error: err.message });
     }
@@ -4151,142 +4380,6 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         message: "If your Roll No and username/email match a registered student account, the Admin has been notified to reset your password."
       });
-    } catch (err) {
-      json(res, 400, { error: err.message });
-    }
-    return;
-  }
-
-  // Student Campus Mail: Inbox, Sent Mails, Send to Admin, & Mark Read
-  if (req.method === "GET" && pathname === "/api/student/mail") {
-    const stuAuth = verifyStudent(req);
-    if (!stuAuth) {
-      json(res, 401, { error: "Student login required." });
-      return;
-    }
-    const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
-    if (!stuRecord) {
-      json(res, 401, { error: "Student account not found." });
-      return;
-    }
-    json(res, 200, { ok: true, ...buildStudentMailPayload(stuRecord) });
-    return;
-  }
-
-  if (req.method === "POST" && pathname === "/api/student/mail") {
-    try {
-      const body = await parseJsonBody(req, 64 * 1024);
-      const stuAuth = verifyStudent(req, body.studentToken);
-      if (!stuAuth) {
-        json(res, 401, { error: "Student login required to send mail." });
-        return;
-      }
-      const rate = checkAuthRateLimit(req, "student_mail", stuAuth.studentId, 20, 60000);
-      if (!rate.allowed) {
-        json(res, 429, { error: "Too many mails sent recently. Please wait a minute." });
-        return;
-      }
-      const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
-      if (!stuRecord) {
-        json(res, 401, { error: "Student account not found." });
-        return;
-      }
-      const subject = validateName(body.subject, 2, 140);
-      if (!subject) {
-        json(res, 400, { error: "Mail subject must be 2–140 characters." });
-        return;
-      }
-      const rawBody = requireString(body.body);
-      const mailBody = rawBody ? rawBody.trim().slice(0, 4000) : "";
-      if (mailBody.length < 2) {
-        json(res, 400, { error: "Mail message must be at least 2 characters." });
-        return;
-      }
-
-      const requestedAdminId = typeof body.adminId === "string" ? body.adminId.trim() : "";
-      let targetAdmins = db.admins.slice();
-      let recipientLabels = ["All Admins"];
-      if (requestedAdminId) {
-        const matchedAdmin = db.admins.find((a) => a.id === requestedAdminId);
-        if (!matchedAdmin) {
-          json(res, 404, { error: "Selected Admin recipient not found." });
-          return;
-        }
-        targetAdmins = [matchedAdmin];
-        recipientLabels = [`${matchedAdmin.name} (Admin)`];
-      }
-
-      const smtpSummary = await sendSmtpMailIfConfigured({
-        recipients: targetAdmins.map((a) => a.username),
-        subject: `[Student ${stuRecord.rollNo}] ${subject}`,
-        body: `From: ${stuRecord.name} (${stuRecord.rollNo} · ${stuRecord.username})\n\n${mailBody}`,
-        replyTo: stuRecord.username
-      });
-
-      const mailEntry = {
-        id: crypto.randomBytes(6).toString("hex"),
-        direction: "student_to_admin",
-        senderRole: "student",
-        senderId: stuRecord.id,
-        senderName: stuRecord.name,
-        senderUsername: stuRecord.username,
-        senderRollNo: stuRecord.rollNo,
-        scope: "to_admin",
-        groupLabel: "",
-        recipientIds: requestedAdminId ? targetAdmins.map((a) => a.id) : [],
-        recipientLabels,
-        subject,
-        body: mailBody,
-        readBy: [],
-        smtpSummary,
-        createdAt: Date.now()
-      };
-      db.mails.unshift(mailEntry);
-      if (db.mails.length > 500) db.mails.length = 500;
-      saveDb();
-
-      json(res, 201, {
-        ok: true,
-        mail: mailEntry,
-        smtpSummary,
-        mailData: buildStudentMailPayload(stuRecord)
-      });
-    } catch (err) {
-      json(res, 400, { error: err.message });
-    }
-    return;
-  }
-
-  const stuMailReadMatch = pathname.match(/^\/api\/student\/mail\/([a-f0-9]+)\/read$/);
-  if (req.method === "POST" && stuMailReadMatch) {
-    try {
-      const body = await parseJsonBody(req);
-      const stuAuth = verifyStudent(req, body.studentToken);
-      if (!stuAuth) {
-        json(res, 401, { error: "Student login required." });
-        return;
-      }
-      const stuRecord = db.students.find((s) => s.id === stuAuth.studentId);
-      if (!stuRecord) {
-        json(res, 401, { error: "Student account not found." });
-        return;
-      }
-      const mail = db.mails.find(
-        (m) =>
-          m.id === stuMailReadMatch[1] &&
-          m.direction === "admin_to_student" &&
-          (m.scope === "all" || (Array.isArray(m.recipientIds) && m.recipientIds.includes(stuRecord.id)))
-      );
-      if (!mail) {
-        json(res, 404, { error: "Mail not found." });
-        return;
-      }
-      if (!Array.isArray(mail.readBy)) mail.readBy = [];
-      if (!mail.readBy.includes(stuRecord.id)) {
-        mail.readBy.push(stuRecord.id);
-        saveDb();
-      }
-      json(res, 200, { ok: true, mailData: buildStudentMailPayload(stuRecord) });
     } catch (err) {
       json(res, 400, { error: err.message });
     }

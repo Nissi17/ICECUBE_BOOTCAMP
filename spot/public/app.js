@@ -112,14 +112,20 @@
     studentSearchYear: "",
     studentSearchSemester: "",
     studentSearchSec: "",
+    studentSearchPanelOpen: false,
+    studentPasswordPanelOpen: false,
     facultySearchQuery: "",
     facultySearchDept: "",
-    facultySearchYear: "",
+    facultySearchSubject: "",
     facultySearchSemester: "",
+    deptInfoSearchQuery: "",
+    subjectSearchQuery: "",
+    deptInfoCreateOpen: false,
+    deptInfoExpandedFacIds: new Set(),
+    adminInfoCreateOpen: false,
     extractorPreviewRows: [],
-    studentMailData: null,
-    adminMailSelectedIds: new Set(),
-    adminMailFilter: "",
+    adminEmailSelectedIds: new Set(),
+    adminEmailFilter: "",
     primaryUrl: "",
     setupKeyRequired: false,
     soundOn: true,
@@ -319,13 +325,33 @@
   const admInfoDashboard = document.getElementById("adm-info-dashboard");
   const admInfoTitle = document.getElementById("adm-info-title");
   const btnAdmInfoBack = document.getElementById("btn-adm-info-back");
-  const btnAdmViewStudentInfo = document.getElementById("btn-adm-view-student-info");
-  const btnAdmViewFacultyInfo = document.getElementById("btn-adm-view-faculty-info");
-  const btnAdmViewAdminInfo = document.getElementById("btn-adm-view-admin-info");
+  const btnAdmViewInfoDashboard = document.getElementById("btn-adm-view-info-dashboard");
+  const btnAdmViewSubjects = document.getElementById("btn-adm-view-subjects");
   const btnAdmViewExtractor = document.getElementById("btn-adm-view-extractor");
   const admInfoStudentsSection = document.getElementById("adm-info-students-section");
   const admInfoFacultiesSection = document.getElementById("adm-info-faculties-section");
+  const admInfoDepartmentsSection = document.getElementById("adm-info-departments-section");
+  const admInfoSubjectsSection = document.getElementById("adm-info-subjects-section");
   const admInfoAdminsSection = document.getElementById("adm-info-admins-section");
+  const admSubjectsCount = document.getElementById("adm-subjects-count");
+  const admSubjectForm = document.getElementById("adm-subject-form");
+  const admSubjectNameInput = document.getElementById("adm-subject-name-input");
+  const admSubjectCodeInput = document.getElementById("adm-subject-code-input");
+  const admSubjectDeptSelect = document.getElementById("adm-subject-dept-select");
+  const admSubjectSearch = document.getElementById("adm-subject-search");
+  const admSubjectsList = document.getElementById("adm-subjects-list");
+  const admDeptInfoHeader = document.getElementById("adm-dept-info-header");
+  const admDeptInfoBrowseWrap = document.getElementById("adm-dept-info-browse-wrap");
+  const admDeptInfoCount = document.getElementById("adm-dept-info-count");
+  const admDeptInfoSearch = document.getElementById("adm-dept-info-search");
+  const admDeptInfoSummary = document.getElementById("adm-dept-info-summary");
+  const admDeptInfoList = document.getElementById("adm-dept-info-list");
+  const btnAdmDeptInfoToggleCreate = document.getElementById("btn-adm-deptinfo-toggle-create");
+  const btnAdmDeptInfoCloseCreate = document.getElementById("btn-adm-deptinfo-close-create");
+  const admDeptInfoCreateWrap = document.getElementById("adm-dept-info-create-wrap");
+  const admDeptInfoCreateForm = document.getElementById("adm-dept-info-create-form");
+  const admDeptInfoNameInput = document.getElementById("adm-dept-info-name-input");
+  const admDeptInfoCodeInput = document.getElementById("adm-dept-info-code-input");
   const admInfoExtractorSection = document.getElementById("adm-info-extractor-section");
   const admExtractorForm = document.getElementById("adm-extractor-form");
   const admExtFile = document.getElementById("adm-ext-file");
@@ -353,7 +379,6 @@
   const admAdminsCount = document.getElementById("adm-admins-count");
   const admRoleSubtitle = document.getElementById("adm-role-subtitle");
   const tabAdmSessions = document.getElementById("tab-adm-sessions");
-  const tabAdmFaculties = document.getElementById("tab-adm-faculties");
   const tabAdmAdmins = document.getElementById("tab-adm-admins");
   const admResetBadge = document.getElementById("adm-reset-badge");
   const admResetBanner = document.getElementById("adm-reset-banner");
@@ -371,39 +396,36 @@
   const admClsRoom = document.getElementById("adm-cls-room");
   const admClassesList = document.getElementById("adm-classes-list");
 
-  const admFacultyForm = document.getElementById("adm-faculty-form");
-  const admFacName = document.getElementById("adm-fac-name");
-  const admFacDeptSelect = document.getElementById("adm-fac-dept-select");
-  const admFacDept = document.getElementById("adm-fac-dept");
-  const admFacYear = document.getElementById("adm-fac-year");
-  const admFacSemester = document.getElementById("adm-fac-semester");
-  const admFacUser = document.getElementById("adm-fac-user");
-  const admFacPass = document.getElementById("adm-fac-pass");
   const admFacultiesList = document.getElementById("adm-faculties-list");
   const admFacSearchDept = document.getElementById("adm-fac-search-dept");
-  const admFacSearchYear = document.getElementById("adm-fac-search-year");
+  const admFacSearchSubject = document.getElementById("adm-fac-search-subject");
   const admFacSearchSemester = document.getElementById("adm-fac-search-semester");
   const admFacSearch = document.getElementById("adm-fac-search");
   const btnAdmFacSearchClear = document.getElementById("btn-adm-fac-search-clear");
   const admFacSearchSummary = document.getElementById("adm-fac-search-summary");
-  const admFacDepartmentsCount = document.getElementById("adm-fac-departments-count");
-  const admFacDeptForm = document.getElementById("adm-fac-dept-form");
-  const admFacDeptNameInput = document.getElementById("adm-fac-dept-name-input");
-  const admFacDeptCodeInput = document.getElementById("adm-fac-dept-code-input");
-  const admFacDepartmentsList = document.getElementById("adm-fac-departments-list");
   const admFacInfoTitle = document.getElementById("adm-fac-info-title");
   const admFacInfoSub = document.getElementById("adm-fac-info-sub");
   const btnAdmFacFilterDept = document.getElementById("btn-adm-fac-filter-dept");
   const btnAdmFacFilterAll = document.getElementById("btn-adm-fac-filter-all");
   const admInfoFacultyForm = document.getElementById("adm-info-faculty-form");
   const admInfoFacName = document.getElementById("adm-info-fac-name");
-  const admInfoFacDept = document.getElementById("adm-info-fac-dept");
-  const admInfoFacYear = document.getElementById("adm-info-fac-year");
+  const admInfoFacDeptSelect = document.getElementById("adm-info-fac-dept-select");
+  const admInfoFacSubjects = document.getElementById("adm-info-fac-subjects");
+  const admInfoFacSubjectPicks = document.getElementById("adm-info-fac-subject-picks");
   const admInfoFacSemester = document.getElementById("adm-info-fac-semester");
   const admInfoFacUser = document.getElementById("adm-info-fac-user");
   const admInfoFacPass = document.getElementById("adm-info-fac-pass");
 
   const admStudentsSummary = document.getElementById("adm-students-summary");
+  const admStuQuickActions = document.getElementById("adm-stu-quick-actions");
+  const admStuMainWorkspace = document.getElementById("adm-stu-main-workspace");
+  const btnAdmOpenStuSearch = document.getElementById("btn-adm-open-stu-search");
+  const btnAdmCloseStuSearch = document.getElementById("btn-adm-close-stu-search");
+  const admStuTopSearchCard = document.getElementById("adm-stu-top-search-card");
+  const admStuSearchResults = document.getElementById("adm-stu-search-results");
+  const btnAdmOpenStuPassword = document.getElementById("btn-adm-open-stu-password");
+  const btnAdmCloseStuPassword = document.getElementById("btn-adm-close-stu-password");
+  const admChangeStuPassCard = document.getElementById("adm-change-stu-pass-card");
   const admStuSearchDept = document.getElementById("adm-stu-search-dept");
   const admStuSearchYear = document.getElementById("adm-stu-search-year");
   const admStuSearchSemester = document.getElementById("adm-stu-search-semester");
@@ -439,7 +461,6 @@
   const admSecStuPass = document.getElementById("adm-sec-stu-pass");
   const admSecStuYear = document.getElementById("adm-sec-stu-year");
   const admSecStuSemester = document.getElementById("adm-sec-stu-semester");
-  const admSecStuRoom = document.getElementById("adm-sec-stu-room");
 
   const admAssignForm = document.getElementById("adm-assign-form");
   const admNewName = document.getElementById("adm-new-name");
@@ -447,48 +468,48 @@
   const admNewUser = document.getElementById("adm-new-user");
   const admNewPass = document.getElementById("adm-new-pass");
   const admAdminsList = document.getElementById("adm-admins-list");
+  const admInfoAdminsHeader = document.getElementById("adm-info-admins-header");
+  const admInfoAdminsBrowseWrap = document.getElementById("adm-info-admins-browse-wrap");
+  const btnAdmInfoToggleCreateAdmin = document.getElementById("btn-adm-info-toggle-create-admin");
+  const btnAdmInfoCloseCreateAdmin = document.getElementById("btn-adm-info-close-create-admin");
+  const admInfoCreateAdminWrap = document.getElementById("adm-info-create-admin-wrap");
+  const admInfoCreateAdminForm = document.getElementById("adm-info-create-admin-form");
+  const admInfoNewName = document.getElementById("adm-info-new-name");
+  const admInfoNewCollege = document.getElementById("adm-info-new-college");
+  const admInfoNewUser = document.getElementById("adm-info-new-user");
+  const admInfoNewPass = document.getElementById("adm-info-new-pass");
 
-  // Admin Change Student Password & Campus Mail UI
+  // Admin Change Student Password & Direct Gmail / Email Sender UI
   const admChangeStuPassForm = document.getElementById("adm-change-stu-pass-form");
   const admChgStuSelect = document.getElementById("adm-chg-stu-select");
   const admChgStuPass = document.getElementById("adm-chg-stu-pass");
-  const btnAdmViewMail = document.getElementById("btn-adm-view-mail");
-  const admMailTabBadge = document.getElementById("adm-mail-tab-badge");
-  const admMailNavBadge = document.getElementById("adm-mail-nav-badge");
-  const admMailRecipientPreview = document.getElementById("adm-mail-recipient-preview");
-  const admMailForm = document.getElementById("adm-mail-form");
-  const admMailScope = document.getElementById("adm-mail-scope");
-  const admMailGroupBox = document.getElementById("adm-mail-group-box");
-  const admMailGroupDept = document.getElementById("adm-mail-group-dept");
-  const admMailGroupSec = document.getElementById("adm-mail-group-sec");
-  const admMailGroupYear = document.getElementById("adm-mail-group-year");
-  const admMailGroupSemester = document.getElementById("adm-mail-group-semester");
-  const admMailSelectedBox = document.getElementById("adm-mail-selected-box");
-  const admMailStuFilter = document.getElementById("adm-mail-stu-filter");
-  const btnAdmMailSelectAll = document.getElementById("btn-adm-mail-select-all");
-  const btnAdmMailClear = document.getElementById("btn-adm-mail-clear");
-  const admMailStuChecklist = document.getElementById("adm-mail-stu-checklist");
-  const admMailSubject = document.getElementById("adm-mail-subject");
-  const admMailBody = document.getElementById("adm-mail-body");
-  const admMailStatus = document.getElementById("adm-mail-status");
-  const admMailInboxCount = document.getElementById("adm-mail-inbox-count");
-  const btnAdmMailRefresh = document.getElementById("btn-adm-mail-refresh");
-  const admMailInboxList = document.getElementById("adm-mail-inbox-list");
-  const admMailSentCount = document.getElementById("adm-mail-sent-count");
-  const admMailSentList = document.getElementById("adm-mail-sent-list");
-
-  // Student Campus Mail UI
-  const stuMailUnreadPill = document.getElementById("stu-mail-unread-pill");
-  const btnStuMailRefresh = document.getElementById("btn-stu-mail-refresh");
-  const stuMailForm = document.getElementById("stu-mail-form");
-  const stuMailAdminSelect = document.getElementById("stu-mail-admin-select");
-  const stuMailSubject = document.getElementById("stu-mail-subject");
-  const stuMailBody = document.getElementById("stu-mail-body");
-  const stuMailStatus = document.getElementById("stu-mail-status");
-  const stuMailInboxCount = document.getElementById("stu-mail-inbox-count");
-  const stuMailInboxList = document.getElementById("stu-mail-inbox-list");
-  const stuMailSentCount = document.getElementById("stu-mail-sent-count");
-  const stuMailSentList = document.getElementById("stu-mail-sent-list");
+  const btnAdmViewEmail = document.getElementById("btn-adm-view-email");
+  const admSmtpBadge = document.getElementById("adm-smtp-badge");
+  const admSmtpForm = document.getElementById("adm-smtp-form");
+  const admSmtpUser = document.getElementById("adm-smtp-user");
+  const admSmtpPass = document.getElementById("adm-smtp-pass");
+  const admSmtpHost = document.getElementById("adm-smtp-host");
+  const admSmtpPort = document.getElementById("adm-smtp-port");
+  const btnAdmSmtpClear = document.getElementById("btn-adm-smtp-clear");
+  const admEmailRecipientPreview = document.getElementById("adm-email-recipient-preview");
+  const admEmailForm = document.getElementById("adm-email-form");
+  const admEmailScope = document.getElementById("adm-email-scope");
+  const admEmailGroupBox = document.getElementById("adm-email-group-box");
+  const admEmailGroupDept = document.getElementById("adm-email-group-dept");
+  const admEmailGroupSec = document.getElementById("adm-email-group-sec");
+  const admEmailGroupYear = document.getElementById("adm-email-group-year");
+  const admEmailGroupSemester = document.getElementById("adm-email-group-semester");
+  const admEmailSelectedBox = document.getElementById("adm-email-selected-box");
+  const admEmailStuFilter = document.getElementById("adm-email-stu-filter");
+  const btnAdmEmailSelectAll = document.getElementById("btn-adm-email-select-all");
+  const btnAdmEmailClear = document.getElementById("btn-adm-email-clear");
+  const admEmailStuChecklist = document.getElementById("adm-email-stu-checklist");
+  const admEmailSubject = document.getElementById("adm-email-subject");
+  const admEmailBody = document.getElementById("adm-email-body");
+  const admEmailStatus = document.getElementById("adm-email-status");
+  const admEmailSentCount = document.getElementById("adm-email-sent-count");
+  const btnAdmEmailRefresh = document.getElementById("btn-adm-email-refresh");
+  const admEmailSentList = document.getElementById("adm-email-sent-list");
 
   // Toast & QR Modal
   const toastEl = document.getElementById("toast");
@@ -1293,11 +1314,11 @@
   }
 
   function setActiveAdminTab(tabName) {
-    const validTab = ["classes", "faculties", "admins", "mail"].includes(tabName) ? tabName : "classes";
+    const validTab = ["classes", "admins", "email"].includes(tabName) ? tabName : "classes";
     document.querySelectorAll("[data-adm-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.admTab === validTab);
     });
-    ["classes", "faculties", "admins", "mail"].forEach((p) => {
+    ["classes", "admins", "email"].forEach((p) => {
       const panel = document.getElementById(`adm-panel-${p}`);
       if (panel) panel.classList.toggle("hidden", p !== validTab);
     });
@@ -1307,15 +1328,30 @@
   function setAdminViewMode(mode) {
     state.adminViewMode = mode || "main";
     const isInfo = state.adminViewMode !== "main";
+    if (!isInfo || state.adminViewMode !== "info-students") {
+      state.studentSearchPanelOpen = false;
+      state.studentPasswordPanelOpen = false;
+      syncAdminStudentToolPanels();
+    }
+    if (!isInfo || state.adminViewMode !== "info-departments") {
+      state.deptInfoCreateOpen = false;
+      syncAdminDeptCreatePanel();
+    }
+    if (!isInfo || state.adminViewMode !== "info-admins") {
+      state.adminInfoCreateOpen = false;
+      syncAdminInfoCreatePanel();
+    }
     if (admMainDashboard) admMainDashboard.classList.toggle("hidden", isInfo);
     if (admInfoDashboard) admInfoDashboard.classList.toggle("hidden", !isInfo);
     if (!isInfo) return;
 
-    const activeSection = state.adminViewMode.replace(/^info-/, ""); // 'students' | 'faculties' | 'admins' | 'extractor'
+    const activeSection = state.adminViewMode.replace(/^info-/, ""); // 'students' | 'faculties' | 'departments' | 'subjects' | 'admins' | 'extractor'
     if (admInfoTitle) {
       const titles = {
         students: "Student Info Dashboard",
         faculties: "Faculty Info Dashboard",
+        departments: "Department Info Dashboard",
+        subjects: "Subjects Management",
         admins: "Admin Info Dashboard",
         extractor: "File & Photo Smart Import"
       };
@@ -1326,13 +1362,14 @@
     });
     if (admInfoStudentsSection) admInfoStudentsSection.classList.toggle("hidden", activeSection !== "students");
     if (admInfoFacultiesSection) admInfoFacultiesSection.classList.toggle("hidden", activeSection !== "faculties");
+    if (admInfoDepartmentsSection) admInfoDepartmentsSection.classList.toggle("hidden", activeSection !== "departments");
+    if (admInfoSubjectsSection) admInfoSubjectsSection.classList.toggle("hidden", activeSection !== "subjects");
     if (admInfoAdminsSection) admInfoAdminsSection.classList.toggle("hidden", activeSection !== "admins");
     if (admInfoExtractorSection) admInfoExtractorSection.classList.toggle("hidden", activeSection !== "extractor");
   }
 
   function applyAdminRoleVisibility() {
     admRoleSubtitle.textContent = `Admin Workspace · ${state.adminUser?.collegeName || "Campus"}`;
-    tabAdmFaculties.classList.remove("hidden");
     admCreateSessionCard.classList.remove("hidden");
     tabAdmAdmins.classList.remove("hidden");
     tabAdmSessions.textContent = "Sessions";
@@ -1452,6 +1489,12 @@
     };
   }
 
+  function syncFilterField(el, val) {
+    if (el && document.activeElement !== el && el.value !== (val || "")) {
+      el.value = val || "";
+    }
+  }
+
   function renderAdminDashboard() {
     const d = state.adminData;
     if (!d) return;
@@ -1488,14 +1531,19 @@
 
     const departments = Array.isArray(d.departments) ? d.departments : [];
     const sections = Array.isArray(d.sections) ? d.sections : [];
+    const subjectsList = Array.isArray(d.subjects) ? d.subjects : [];
 
-    // Populate Department dropdown on Add Faculty form
-    if (admFacDeptSelect) {
-      const prevVal = admFacDeptSelect.value;
-      admFacDeptSelect.innerHTML = `<option value="">-- Select Created Department (or type below) --</option>` +
-        departments.map((dep) => `<option value="${esc(dep.id)}">${esc(dep.name)}${dep.code ? ` (${esc(dep.code)})` : ""}</option>`).join("");
-      if (prevVal && departments.some((dep) => dep.id === prevVal)) {
-        admFacDeptSelect.value = prevVal;
+    // Populate Department dropdown on Add Faculty form (Faculty Info)
+    const deptSelectOptionsHtml = departments.map((dep) =>
+      `<option value="${esc(dep.id)}">${esc(dep.name)}${dep.code ? ` (${esc(dep.code)})` : ""}</option>`
+    ).join("");
+    if (admInfoFacDeptSelect) {
+      const prevInfoVal = admInfoFacDeptSelect.value;
+      admInfoFacDeptSelect.innerHTML = `<option value="">-- Select Department (optional) --</option>` + deptSelectOptionsHtml;
+      if (prevInfoVal && departments.some((dep) => dep.id === prevInfoVal)) {
+        admInfoFacDeptSelect.value = prevInfoVal;
+      } else if (state.selectedFacDeptId && departments.some((dep) => dep.id === state.selectedFacDeptId)) {
+        admInfoFacDeptSelect.value = state.selectedFacDeptId;
       }
     }
 
@@ -1508,10 +1556,16 @@
       state.studentSearchYear = "";
       state.studentSearchSemester = "";
       state.studentSearchSec = "";
+      state.studentSearchPanelOpen = false;
+      state.studentPasswordPanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
-      state.facultySearchYear = "";
+      state.facultySearchSubject = "";
       state.facultySearchSemester = "";
+      state.deptInfoSearchQuery = "";
+      state.subjectSearchQuery = "";
+      state.deptInfoCreateOpen = false;
+      state.adminInfoCreateOpen = false;
       if (admStuSearch) admStuSearch.value = "";
       if (admStuSearchDept) admStuSearchDept.value = "";
       if (admStuSearchYear) admStuSearchYear.value = "";
@@ -1519,84 +1573,10 @@
       if (admStuSearchSec) admStuSearchSec.value = "";
       if (admFacSearch) admFacSearch.value = "";
       if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchYear) admFacSearchYear.value = "";
+      if (admFacSearchSubject) admFacSearchSubject.value = "";
       if (admFacSearchSemester) admFacSearchSemester.value = "";
     }
     const selectedFacDept = departments.find((dep) => dep.id === state.selectedFacDeptId) || null;
-    if (admFacDepartmentsCount) admFacDepartmentsCount.textContent = String(departments.length);
-    if (admFacDepartmentsList) {
-      admFacDepartmentsList.innerHTML = departments.length ? departments.map((dep) => {
-        const isSel = dep.id === state.selectedFacDeptId;
-        return `
-          <article class="admin-card-item" style="${isSel ? "border-color: var(--lav); background: rgba(167,139,250,0.07);" : ""}">
-            <div class="admin-card-top">
-              <div>
-                <strong>${esc(dep.name)}</strong>${dep.code ? ` · <span class="mono">${esc(dep.code)}</span>` : ""}
-                <div class="admin-card-meta">
-                  <span>${dep.facultyCount || 0} faculties</span>
-                  <span>· ${dep.studentCount || 0} students</span>
-                </div>
-              </div>
-              <div class="fac-actions">
-                <button type="button" class="btn btn-sm ${isSel ? "btn-lav" : "btn-soft"}" data-adm-fac-select-dept="${esc(dep.id)}">${isSel ? "Selected" : "Filter Faculty"}</button>
-                <button type="button" class="btn btn-soft btn-sm" data-adm-fac-dept-edit-toggle="${esc(dep.id)}">Edit</button>
-                <button type="button" class="btn btn-soft btn-sm" data-adm-fac-del-dept="${esc(dep.id)}">Delete</button>
-              </div>
-            </div>
-            <div class="hidden" id="adm-fac-dept-edit-wrap-${esc(dep.id)}" style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <input type="text" minlength="2" maxlength="60" value="${esc(dep.name)}" id="adm-fac-dept-edit-name-${esc(dep.id)}" placeholder="Department Name" style="flex:1; min-width:160px;" />
-              <input type="text" maxlength="16" value="${esc(dep.code || "")}" id="adm-fac-dept-edit-code-${esc(dep.id)}" class="mono" placeholder="Code" style="width:96px;" />
-              <button type="button" class="btn btn-mint btn-sm" data-adm-fac-dept-edit-save="${esc(dep.id)}">Save</button>
-            </div>
-          </article>
-        `;
-      }).join("") : `<div class="empty-box">No departments created yet. Add one above or type a department name below.</div>`;
-
-      admFacDepartmentsList.querySelectorAll("[data-adm-fac-select-dept]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.selectedFacDeptId = btn.dataset.admFacSelectDept;
-          state.facultyFilterMode = "dept";
-          renderAdminDashboard();
-        });
-      });
-
-      admFacDepartmentsList.querySelectorAll("[data-adm-fac-dept-edit-toggle]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const wrap = document.getElementById(`adm-fac-dept-edit-wrap-${btn.dataset.admFacDeptEditToggle}`);
-          if (wrap) wrap.classList.toggle("hidden");
-        });
-      });
-
-      admFacDepartmentsList.querySelectorAll("[data-adm-fac-dept-edit-save]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const id = btn.dataset.admFacDeptEditSave;
-          const name = document.getElementById(`adm-fac-dept-edit-name-${id}`)?.value.trim() || "";
-          const code = document.getElementById(`adm-fac-dept-edit-code-${id}`)?.value.trim() || "";
-          try {
-            const res = await apiRequest(`/api/admin/departments/${encodeURIComponent(id)}`, "PUT", { name, code });
-            state.adminData = res.dashboard;
-            renderAdminDashboard();
-            showToast("Department updated");
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-      });
-
-      admFacDepartmentsList.querySelectorAll("[data-adm-fac-del-dept]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          try {
-            const res = await apiRequest(`/api/admin/departments/${encodeURIComponent(btn.dataset.admFacDelDept)}`, "DELETE");
-            state.adminData = res.dashboard;
-            renderAdminDashboard();
-            showToast("Department deleted");
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-      });
-    }
-
     const showFacDeptOnly = Boolean(selectedFacDept && state.facultyFilterMode === "dept");
     if (btnAdmFacFilterDept) {
       btnAdmFacFilterDept.classList.toggle("hidden", !selectedFacDept);
@@ -1611,8 +1591,8 @@
     }
     if (admFacInfoSub) {
       admFacInfoSub.textContent = selectedFacDept
-        ? `Creating faculty will assign them to ${selectedFacDept.name}. Manage faculty details below.`
-        : "Select a Department above to filter by department, or manage all faculties below.";
+        ? `Showing faculty for ${selectedFacDept.name}. Select a department below when creating new faculty.`
+        : "Create, read, update, and remove faculty. Select a department below when creating new faculty.";
     }
     if (admInfoFacultyForm) {
       const formHeading = admInfoFacultyForm.querySelector("strong");
@@ -1621,20 +1601,15 @@
       }
     }
 
-    const syncFilterField = (el, val) => {
-      if (el && document.activeElement !== el && el.value !== (val || "")) {
-        el.value = val || "";
-      }
-    };
     syncFilterField(admFacSearchDept, state.facultySearchDept);
-    syncFilterField(admFacSearchYear, state.facultySearchYear);
+    syncFilterField(admFacSearchSubject, state.facultySearchSubject);
     syncFilterField(admFacSearchSemester, state.facultySearchSemester);
     syncFilterField(admFacSearch, state.facultySearchQuery);
     const facDeptTerm = (state.facultySearchDept || "").trim();
-    const facYearTerm = (state.facultySearchYear || "").trim();
+    const facSubjectTerm = (state.facultySearchSubject || "").trim();
     const facSemTerm = (state.facultySearchSemester || "").trim();
     const facNameTerm = (state.facultySearchQuery || "").trim();
-    const hasFacSearch = Boolean(facDeptTerm || facYearTerm || facSemTerm || facNameTerm);
+    const hasFacSearch = Boolean(facDeptTerm || facSubjectTerm || facSemTerm || facNameTerm);
     if (btnAdmFacSearchClear) btnAdmFacSearchClear.classList.toggle("hidden", !hasFacSearch);
 
     const baseFaculties = showFacDeptOnly
@@ -1642,7 +1617,7 @@
       : d.faculties;
     const facSearchOutcome = searchRecordsWithClosestFallback(baseFaculties, [
       { query: facDeptTerm, fieldsFn: (f) => [f.departmentName, f.department] },
-      { query: facYearTerm, fieldsFn: (f) => [f.year] },
+      { query: facSubjectTerm, fieldsFn: (f) => (Array.isArray(f.subjects) ? f.subjects : []) },
       { query: facSemTerm, fieldsFn: (f) => [f.semester] },
       { query: facNameTerm, fieldsFn: (f) => [f.name, f.username, f.createdBy] }
     ]);
@@ -1663,14 +1638,16 @@
 
     // Faculties list
     if (admFacultiesCount) admFacultiesCount.textContent = String(displayedFaculties.length);
-    admFacultiesList.innerHTML = displayedFaculties.length ? displayedFaculties.map((f) => `
+    admFacultiesList.innerHTML = displayedFaculties.length ? displayedFaculties.map((f) => {
+      const facSubs = Array.isArray(f.subjects) ? f.subjects : [];
+      return `
       <article class="admin-card-item">
         <div class="admin-card-top">
           <div>
             <strong>${esc(f.name)}</strong>
             <div class="admin-card-meta">
               <span>Dept: <strong>${esc(f.departmentName || f.department)}</strong></span>
-              ${f.year ? `<span>· Year: <strong>${esc(f.year)}</strong></span>` : ""}
+              ${facSubs.length ? `<span>· Subjects: <strong>${esc(facSubs.join(", "))}</strong></span>` : (f.year ? `<span>· Year: <strong>${esc(f.year)}</strong></span>` : "")}
               ${f.semester ? `<span>· <strong>${esc(f.semester)}</strong></span>` : ""}
               <span>· ${esc(f.username)}</span>
               ${f.createdAt ? `<span>· Created ${esc(formatDateTime(f.createdAt))}</span>` : ""}
@@ -1704,8 +1681,8 @@
           </div>
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px;">
             <label class="field">
-              <span>Year (optional)</span>
-              <input type="text" maxlength="30" list="spot-year-options" value="${esc(f.year || "")}" id="adm-fac-edit-year-${esc(f.id)}" placeholder="e.g. 2nd Year" autocomplete="off" />
+              <span>Subjects (comma-separated)</span>
+              <input type="text" maxlength="250" value="${esc(facSubs.join(", "))}" id="adm-fac-edit-subjects-${esc(f.id)}" placeholder="e.g. Data Structures, DBMS, OS" autocomplete="off" />
             </label>
             <label class="field">
               <span>Semester (1 or 2)</span>
@@ -1721,7 +1698,8 @@
           </div>
         </form>
       </article>
-    `).join("") : `<div class="empty-box">${hasFacSearch ? "No matching faculty found." : (showFacDeptOnly ? `No faculty in ${esc(selectedFacDept.name)} yet.` : "No faculty added yet.")}</div>`;
+    `;
+    }).join("") : `<div class="empty-box">${hasFacSearch ? "No matching faculty found." : (showFacDeptOnly ? `No faculty in ${esc(selectedFacDept.name)} yet.` : "No faculty added yet.")}</div>`;
 
     // Departments -> Sections -> Students CRUD Hierarchy
     if (state.selectedDeptId && !departments.some((dep) => dep.id === state.selectedDeptId)) {
@@ -1735,10 +1713,16 @@
       state.studentSearchYear = "";
       state.studentSearchSemester = "";
       state.studentSearchSec = "";
+      state.studentSearchPanelOpen = false;
+      state.studentPasswordPanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
-      state.facultySearchYear = "";
+      state.facultySearchSubject = "";
       state.facultySearchSemester = "";
+      state.deptInfoSearchQuery = "";
+      state.subjectSearchQuery = "";
+      state.deptInfoCreateOpen = false;
+      state.adminInfoCreateOpen = false;
       if (admStuSearch) admStuSearch.value = "";
       if (admStuSearchDept) admStuSearchDept.value = "";
       if (admStuSearchYear) admStuSearchYear.value = "";
@@ -1746,7 +1730,7 @@
       if (admStuSearchSec) admStuSearchSec.value = "";
       if (admFacSearch) admFacSearch.value = "";
       if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchYear) admFacSearchYear.value = "";
+      if (admFacSearchSubject) admFacSearchSubject.value = "";
       if (admFacSearchSemester) admFacSearchSemester.value = "";
     }
     const selectedDept = departments.find((dep) => dep.id === state.selectedDeptId) || null;
@@ -2005,6 +1989,61 @@
       { query: stuNameTerm, fieldsFn: (s) => [s.name, s.rollNo, s.username, s.roomCode, s.createdBy] }
     ]);
     const displayedStudents = stuSearchOutcome.items;
+    syncAdminStudentToolPanels();
+
+    if (admStuSearchResults) {
+      const searchHint = hasStuSearch
+        ? (stuSearchOutcome.isFuzzy ? " · Closest match shown" : "")
+        : " · Enter any Department, Year, Semester, Section, or Name/Roll above to filter";
+      admStuSearchResults.innerHTML = displayedStudents.length
+        ? `<div class="muted" style="font-size:0.84rem;">Showing <strong>${esc(displayedStudents.length)}</strong> student${displayedStudents.length === 1 ? "" : "s"}${esc(searchHint)}</div>` +
+          displayedStudents.slice(0, 60).map((s) => `
+            <article class="admin-card-item">
+              <div class="admin-card-top">
+                <div>
+                  <strong class="mono">${esc(s.rollNo)}</strong> · ${esc(s.name)}
+                  <div class="admin-card-meta">
+                    <span>Email / User: <strong>${esc(s.username || "")}</strong></span>
+                    ${s.departmentName ? `<span>· Dept: <strong>${esc(s.departmentName)}</strong></span>` : ""}
+                    ${s.year ? `<span>· Year: <strong>${esc(s.year)}</strong></span>` : ""}
+                    ${s.semester ? `<span>· <strong>${esc(s.semester)}</strong></span>` : ""}
+                    ${s.sectionName ? `<span>· Sec: <strong>${esc(s.sectionName)}</strong></span>` : ""}
+                  </div>
+                </div>
+                <div class="fac-actions">
+                  <button type="button" class="btn btn-mint btn-sm" data-adm-search-chg-pass="${esc(s.id)}">Change Password</button>
+                  <button type="button" class="btn btn-soft btn-sm" data-adm-search-mail="${esc(s.id)}">✉ Mail</button>
+                </div>
+              </div>
+            </article>
+          `).join("")
+        : `<div class="empty-box">${hasStuSearch ? "No matching student found." : "No students registered yet."}</div>`;
+
+      admStuSearchResults.querySelectorAll("[data-adm-search-chg-pass]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const stuId = btn.dataset.admSearchChgPass;
+          state.studentSearchPanelOpen = false;
+          state.studentPasswordPanelOpen = true;
+          syncAdminStudentToolPanels();
+          if (admChgStuSelect && stuId) admChgStuSelect.value = stuId;
+          if (admChgStuPass) admChgStuPass.focus();
+        });
+      });
+
+      admStuSearchResults.querySelectorAll("[data-adm-search-mail]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const stuId = btn.dataset.admSearchMail;
+          if (stuId) {
+            state.adminEmailSelectedIds = new Set([stuId]);
+            if (admEmailScope) admEmailScope.value = "selected";
+            setAdminViewMode("main");
+            setActiveAdminTab("email");
+            renderAdminEmailSection();
+            if (admEmailSubject) admEmailSubject.focus();
+          }
+        });
+      });
+    }
 
     // Students Info section (created by Admin or Self-registered)
     if (admStudentsSummary) {
@@ -2236,11 +2275,11 @@
         const username = document.getElementById(`adm-fac-edit-user-${facId}`)?.value.trim() || "";
         const departmentId = document.getElementById(`adm-fac-edit-dept-id-${facId}`)?.value || "";
         const department = document.getElementById(`adm-fac-edit-dept-text-${facId}`)?.value.trim() || "";
-        const year = document.getElementById(`adm-fac-edit-year-${facId}`)?.value.trim() || "";
+        const subjects = document.getElementById(`adm-fac-edit-subjects-${facId}`)?.value.trim() || "";
         const semester = document.getElementById(`adm-fac-edit-semester-${facId}`)?.value.trim() || "";
         const password = document.getElementById(`adm-fac-edit-pass-${facId}`)?.value || "";
         try {
-          const payload = { name, username, departmentId, department, year, semester };
+          const payload = { name, username, departmentId, department, subjects, semester };
           if (password) payload.password = password;
           const res = await apiRequest(`/api/admin/faculties/${encodeURIComponent(facId)}`, "PUT", payload);
           state.adminData = res.dashboard;
@@ -2347,12 +2386,12 @@
       btn.addEventListener("click", () => {
         const stuId = btn.dataset.admMailStu;
         if (stuId) {
-          state.adminMailSelectedIds = new Set([stuId]);
-          if (admMailScope) admMailScope.value = "selected";
+          state.adminEmailSelectedIds = new Set([stuId]);
+          if (admEmailScope) admEmailScope.value = "selected";
           setAdminViewMode("main");
-          setActiveAdminTab("mail");
-          renderAdminMailSection();
-          if (admMailSubject) admMailSubject.focus();
+          setActiveAdminTab("email");
+          renderAdminEmailSection();
+          if (admEmailSubject) admEmailSubject.focus();
         }
       });
     });
@@ -2395,253 +2434,434 @@
       }
     }
 
-    renderAdminMailSection();
+    renderSubjectPickPills(admInfoFacSubjectPicks, admInfoFacSubjects, subjectsList);
+    syncAdminInfoCreatePanel();
+    renderAdminDepartmentInfoSection(departments, sections, d.faculties || [], d.students || []);
+    renderAdminSubjectsSection(subjectsList, departments);
+    renderAdminEmailSection();
   }
 
-  function updateAdminMailRecipientPreview() {
-    if (!admMailRecipientPreview) return;
+  function renderSubjectPickPills(containerEl, inputEl, subjectsList) {
+    if (!containerEl || !inputEl) return;
+    if (!subjectsList.length) {
+      containerEl.innerHTML = "";
+      return;
+    }
+    const currentSet = new Set(
+      inputEl.value.split(/[,;\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+    );
+    containerEl.innerHTML = subjectsList.map((sub) => {
+      const selected = currentSet.has(sub.name.trim().toLowerCase());
+      return `<button type="button" class="btn btn-soft btn-sm${selected ? " active" : ""}" data-pick-subject="${esc(sub.name)}">${selected ? "✓ " : "+ "}${esc(sub.name)}${sub.code ? ` (${esc(sub.code)})` : ""}</button>`;
+    }).join("");
+
+    containerEl.querySelectorAll("[data-pick-subject]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.pickSubject;
+        const parts = inputEl.value.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+        const idx = parts.findIndex((p) => p.toLowerCase() === name.toLowerCase());
+        if (idx >= 0) parts.splice(idx, 1);
+        else parts.push(name);
+        inputEl.value = parts.join(", ");
+        renderSubjectPickPills(containerEl, inputEl, subjectsList);
+      });
+    });
+  }
+
+  function renderAdminSubjectsSection(subjectsList, departments) {
+    if (admSubjectDeptSelect) {
+      const prevD = admSubjectDeptSelect.value;
+      admSubjectDeptSelect.innerHTML = `<option value="">-- Any / General --</option>` +
+        departments.map((dep) => `<option value="${esc(dep.id)}">${esc(dep.name)}${dep.code ? ` (${esc(dep.code)})` : ""}</option>`).join("");
+      if (prevD && departments.some((dep) => dep.id === prevD)) {
+        admSubjectDeptSelect.value = prevD;
+      }
+    }
+    if (!admSubjectsList) return;
+    syncFilterField(admSubjectSearch, state.subjectSearchQuery);
+    const term = (state.subjectSearchQuery || "").trim();
+    const outcome = searchRecordsWithClosestFallback(subjectsList, [
+      { query: term, fieldsFn: (sub) => [sub.name, sub.code, sub.departmentName] }
+    ]);
+    const list = outcome.items;
+    if (admSubjectsCount) admSubjectsCount.textContent = String(list.length);
+
+    const buildSubDeptOpts = (curDeptId) => `<option value="">-- Any / General --</option>` +
+      departments.map((dep) => `<option value="${esc(dep.id)}"${dep.id === curDeptId ? " selected" : ""}>${esc(dep.name)}</option>`).join("");
+
+    admSubjectsList.innerHTML = list.length ? list.map((sub) => `
+      <article class="admin-card-item">
+        <div class="admin-card-top">
+          <div>
+            <strong>${esc(sub.name)}</strong>${sub.code ? ` · <span class="mono">${esc(sub.code)}</span>` : ""}
+            <div class="admin-card-meta">
+              <span>${sub.departmentName ? `Dept: <strong>${esc(sub.departmentName)}</strong>` : "General / All Departments"}</span>
+              ${sub.createdAt ? `<span>· Added ${esc(formatDateTime(sub.createdAt))}</span>` : ""}
+            </div>
+          </div>
+          <div class="fac-actions">
+            <button type="button" class="btn btn-soft btn-sm" data-adm-sub-edit-toggle="${esc(sub.id)}">Update</button>
+            <button type="button" class="btn btn-soft btn-sm" data-adm-del-sub="${esc(sub.id)}">Delete</button>
+          </div>
+        </div>
+        <div class="hidden" id="adm-sub-edit-wrap-${esc(sub.id)}" style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <input type="text" minlength="2" maxlength="60" value="${esc(sub.name)}" id="adm-sub-edit-name-${esc(sub.id)}" placeholder="Subject Name" style="flex:1; min-width:160px;" />
+          <input type="text" maxlength="20" value="${esc(sub.code || "")}" id="adm-sub-edit-code-${esc(sub.id)}" class="mono" placeholder="Code" style="width:105px;" />
+          <select id="adm-sub-edit-dept-${esc(sub.id)}" style="min-width:150px;">${buildSubDeptOpts(sub.departmentId)}</select>
+          <button type="button" class="btn btn-mint btn-sm" data-adm-sub-edit-save="${esc(sub.id)}">Save</button>
+        </div>
+      </article>
+    `).join("") : `<div class="empty-box">${term ? "No matching subject found." : "No subjects added yet. Use Add Subject above to create subject names."}</div>`;
+
+    admSubjectsList.querySelectorAll("[data-adm-sub-edit-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const wrap = document.getElementById(`adm-sub-edit-wrap-${btn.dataset.admSubEditToggle}`);
+        if (wrap) wrap.classList.toggle("hidden");
+      });
+    });
+
+    admSubjectsList.querySelectorAll("[data-adm-sub-edit-save]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.admSubEditSave;
+        const name = document.getElementById(`adm-sub-edit-name-${id}`)?.value.trim() || "";
+        const code = document.getElementById(`adm-sub-edit-code-${id}`)?.value.trim() || "";
+        const departmentId = document.getElementById(`adm-sub-edit-dept-${id}`)?.value || "";
+        try {
+          const res = await apiRequest(`/api/admin/subjects/${encodeURIComponent(id)}`, "PUT", { name, code, departmentId });
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast("Subject updated");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    admSubjectsList.querySelectorAll("[data-adm-del-sub]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest(`/api/admin/subjects/${encodeURIComponent(btn.dataset.admDelSub)}`, "DELETE");
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast("Subject deleted");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+  }
+
+  function syncAdminInfoCreatePanel() {
+    const open = Boolean(state.adminInfoCreateOpen);
+    if (admInfoAdminsHeader) {
+      admInfoAdminsHeader.classList.toggle("hidden", open);
+    }
+    if (admInfoAdminsBrowseWrap) {
+      admInfoAdminsBrowseWrap.classList.toggle("hidden", open);
+    }
+    if (admInfoCreateAdminWrap) {
+      admInfoCreateAdminWrap.classList.toggle("hidden", !open);
+    }
+    if (btnAdmInfoToggleCreateAdmin) {
+      btnAdmInfoToggleCreateAdmin.classList.toggle("active", open);
+      btnAdmInfoToggleCreateAdmin.setAttribute("aria-expanded", String(open));
+    }
+  }
+
+  function syncAdminDeptCreatePanel() {
+    const open = Boolean(state.deptInfoCreateOpen);
+    if (admDeptInfoHeader) {
+      admDeptInfoHeader.classList.toggle("hidden", open);
+    }
+    if (admDeptInfoBrowseWrap) {
+      admDeptInfoBrowseWrap.classList.toggle("hidden", open);
+    }
+    if (admDeptInfoCreateWrap) {
+      admDeptInfoCreateWrap.classList.toggle("hidden", !open);
+    }
+    if (btnAdmDeptInfoToggleCreate) {
+      btnAdmDeptInfoToggleCreate.classList.toggle("active", open);
+      btnAdmDeptInfoToggleCreate.setAttribute("aria-expanded", String(open));
+    }
+  }
+
+  function renderAdminDepartmentInfoSection(departments, sections, faculties, students) {
+    syncAdminDeptCreatePanel();
+    if (!admDeptInfoList) return;
+    syncFilterField(admDeptInfoSearch, state.deptInfoSearchQuery);
+    const deptTerm = (state.deptInfoSearchQuery || "").trim();
+    const outcome = searchRecordsWithClosestFallback(departments, [
+      { query: deptTerm, fieldsFn: (dep) => [dep.name, dep.code] }
+    ]);
+    const list = outcome.items;
+
+    if (admDeptInfoCount) admDeptInfoCount.textContent = String(list.length);
+    if (admDeptInfoSummary) {
+      const totalSecs = list.reduce((sum, dep) => sum + Number(dep.sectionCount || 0), 0);
+      const totalFacs = list.reduce((sum, dep) => sum + Number(dep.facultyCount || 0), 0);
+      const totalStus = list.reduce((sum, dep) => sum + Number(dep.studentCount || 0), 0);
+      admDeptInfoSummary.innerHTML = `
+        <span class="review-summary-chip">Departments: <strong>${esc(list.length)}</strong></span>
+        <span class="review-summary-chip">Sections: <strong>${esc(totalSecs)}</strong></span>
+        <span class="review-summary-chip">Faculty: <strong>${esc(totalFacs)}</strong></span>
+        <span class="review-summary-chip">Students: <strong>${esc(totalStus)}</strong></span>
+        ${deptTerm && outcome.isFuzzy ? `<span class="review-summary-chip">${list.length ? "Closest match shown" : "No close match found"}</span>` : ""}
+      `;
+    }
+
+    admDeptInfoList.innerHTML = list.length ? list.map((dep) => {
+      const depSections = sections.filter((sec) => sec.departmentId === dep.id);
+      const secCount = Number.isFinite(Number(dep.sectionCount)) ? Number(dep.sectionCount) : depSections.length;
+      const dName = String(dep.name || "").trim().toLowerCase();
+      const dCode = String(dep.code || "").trim().toLowerCase();
+      const depFaculties = faculties.filter((f) =>
+        f.departmentId === dep.id ||
+        (!f.departmentId && f.department && (
+          f.department.trim().toLowerCase() === dName ||
+          (dCode && f.department.trim().toLowerCase() === dCode)
+        ))
+      );
+      const facCount = Number.isFinite(Number(dep.facultyCount))
+        ? Number(dep.facultyCount)
+        : depFaculties.length;
+      const stuCount = Number.isFinite(Number(dep.studentCount))
+        ? Number(dep.studentCount)
+        : students.filter((st) => st.departmentId === dep.id).length;
+      const facOpen = state.deptInfoExpandedFacIds && state.deptInfoExpandedFacIds.has(dep.id);
+
+      const secBadges = depSections.length
+        ? `<div class="admin-card-meta" style="margin-top:6px; gap:6px;">
+            ${depSections.map((sec) => {
+              const secStus = Number.isFinite(Number(sec.studentCount))
+                ? Number(sec.studentCount)
+                : students.filter((st) => st.sectionId === sec.id).length;
+              const extra = [sec.year, sec.semester].filter(Boolean).join(" · ");
+              return `<span class="review-summary-chip">${esc(sec.name)}${extra ? ` (${esc(extra)})` : ""} · ${esc(secStus)} stu</span>`;
+            }).join("")}
+          </div>`
+        : `<div class="admin-card-meta" style="margin-top:4px;"><span class="muted">No sections created in this department yet</span></div>`;
+
+      const facListHtml = depFaculties.length
+        ? depFaculties.map((f) => {
+            const facSubs = Array.isArray(f.subjects) ? f.subjects : [];
+            return `
+              <div style="padding:8px 10px; border-radius:10px; background:rgba(15,23,42,0.03); display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
+                <div>
+                  <strong>${esc(f.name)}</strong>
+                  <div class="admin-card-meta">
+                    <span>Email / User: <strong>${esc(f.username || "")}</strong></span>
+                    ${facSubs.length ? `<span>· Subjects: <strong>${esc(facSubs.join(", "))}</strong></span>` : ""}
+                    ${f.semester ? `<span>· <strong>${esc(f.semester)}</strong></span>` : ""}
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="muted" style="font-size:0.86rem;">No faculty assigned to ${esc(dep.name)} yet.</div>`;
+
+      return `
+        <article class="admin-card-item">
+          <div class="admin-card-top">
+            <div>
+              <strong>${esc(dep.name)}</strong>${dep.code ? ` · <span class="mono">${esc(dep.code)}</span>` : ""}
+              <div class="admin-card-meta" style="margin-top:6px; gap:8px; flex-wrap:wrap;">
+                <span class="count-pill count-lav">Sections: ${esc(secCount)}</span>
+                <span class="count-pill count-sky">Faculty: ${esc(facCount)}</span>
+                <span class="count-pill count-mint">Students: ${esc(stuCount)}</span>
+              </div>
+              ${secBadges}
+            </div>
+            <div class="fac-actions" style="flex-wrap:wrap;">
+              <button type="button" class="btn btn-soft btn-sm" data-adm-deptinfo-students="${esc(dep.id)}">Manage Sections &amp; Students →</button>
+              <button type="button" class="btn btn-sm ${facOpen ? "btn-lav" : "btn-soft"}" data-adm-deptinfo-faculties="${esc(dep.id)}" aria-expanded="${facOpen ? "true" : "false"}">${facOpen ? "Hide Faculty" : `View Faculty (${esc(facCount)})`}</button>
+            </div>
+          </div>
+          <div class="${facOpen ? "" : "hidden"}" id="adm-deptinfo-fac-wrap-${esc(dep.id)}" style="margin-top:10px; padding-top:10px; border-top:1px dashed rgba(15,23,42,0.12); display:flex; flex-direction:column; gap:6px;">
+            <strong style="font-size:0.86rem;">${esc(dep.name)} Faculty (${esc(depFaculties.length)})</strong>
+            ${facListHtml}
+          </div>
+        </article>
+      `;
+    }).join("") : `<div class="empty-box">${deptTerm ? "No matching department found." : "No departments added yet. Add a department in Student Info or Department Info first."}</div>`;
+
+    admDeptInfoList.querySelectorAll("[data-adm-deptinfo-students]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedDeptId = btn.dataset.admDeptinfoStudents;
+        state.selectedSectionId = "";
+        state.studentFilterMode = "all";
+        openAdminInfoDashboard("info-students");
+      });
+    });
+
+    admDeptInfoList.querySelectorAll("[data-adm-deptinfo-faculties]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const depId = btn.dataset.admDeptinfoFaculties;
+        if (!state.deptInfoExpandedFacIds) state.deptInfoExpandedFacIds = new Set();
+        if (state.deptInfoExpandedFacIds.has(depId)) state.deptInfoExpandedFacIds.delete(depId);
+        else state.deptInfoExpandedFacIds.add(depId);
+        renderAdminDepartmentInfoSection(departments, sections, faculties, students);
+      });
+    });
+  }
+
+  function syncAdminStudentToolPanels() {
+    const toolOpen = Boolean(state.studentSearchPanelOpen || state.studentPasswordPanelOpen);
+    if (admStuMainWorkspace) {
+      admStuMainWorkspace.classList.toggle("hidden", toolOpen);
+    }
+    if (admStuTopSearchCard) {
+      admStuTopSearchCard.classList.toggle("hidden", !state.studentSearchPanelOpen);
+    }
+    if (admChangeStuPassCard) {
+      admChangeStuPassCard.classList.toggle("hidden", !state.studentPasswordPanelOpen);
+    }
+    if (btnAdmOpenStuSearch) {
+      btnAdmOpenStuSearch.classList.toggle("active", Boolean(state.studentSearchPanelOpen));
+      btnAdmOpenStuSearch.setAttribute("aria-expanded", String(Boolean(state.studentSearchPanelOpen)));
+    }
+    if (btnAdmOpenStuPassword) {
+      btnAdmOpenStuPassword.classList.toggle("active", Boolean(state.studentPasswordPanelOpen));
+      btnAdmOpenStuPassword.setAttribute("aria-expanded", String(Boolean(state.studentPasswordPanelOpen)));
+    }
+  }
+
+  function updateAdminEmailRecipientPreview() {
+    if (!admEmailRecipientPreview) return;
     const students = state.adminData?.students || [];
-    const scope = admMailScope ? admMailScope.value : "all";
-    let count = 0;
+    const scope = admEmailScope ? admEmailScope.value : "all";
+    let matched = [];
     if (scope === "all") {
-      count = students.length;
+      matched = students;
     } else if (scope === "group") {
-      const deptId = admMailGroupDept ? admMailGroupDept.value : "";
-      const secId = admMailGroupSec ? admMailGroupSec.value : "";
-      const yr = admMailGroupYear ? admMailGroupYear.value.trim().toLowerCase() : "";
-      const semRaw = admMailGroupSemester ? admMailGroupSemester.value.trim().toLowerCase() : "";
+      const deptId = admEmailGroupDept ? admEmailGroupDept.value : "";
+      const secId = admEmailGroupSec ? admEmailGroupSec.value : "";
+      const yr = admEmailGroupYear ? admEmailGroupYear.value.trim().toLowerCase() : "";
+      const semRaw = admEmailGroupSemester ? admEmailGroupSemester.value.trim().toLowerCase() : "";
       const semNorm = semRaw === "1" || semRaw === "s1" ? "semester 1" : (semRaw === "2" || semRaw === "s2" ? "semester 2" : semRaw);
       if (deptId || secId || yr || semNorm) {
-        count = students.filter((s) => {
+        matched = students.filter((s) => {
           if (deptId && s.departmentId !== deptId) return false;
           if (secId && s.sectionId !== secId) return false;
           if (yr && !(String(s.year || "").toLowerCase().includes(yr))) return false;
           if (semNorm && String(s.semester || "").toLowerCase() !== semNorm) return false;
           return true;
-        }).length;
+        });
       }
     } else {
-      count = Array.from(state.adminMailSelectedIds).filter((id) => students.some((s) => s.id === id)).length;
+      matched = students.filter((s) => state.adminEmailSelectedIds.has(s.id));
     }
-    admMailRecipientPreview.textContent = `${count} recipient${count === 1 ? "" : "s"}`;
+    const emailCount = matched.filter((s) => String(s.username || "").includes("@")).length;
+    admEmailRecipientPreview.textContent = `${emailCount} email recipient${emailCount === 1 ? "" : "s"}`;
   }
 
-  function renderAdminMailChecklist() {
-    if (!admMailStuChecklist) return;
+  function renderAdminEmailChecklist() {
+    if (!admEmailStuChecklist) return;
     const students = state.adminData?.students || [];
-    const q = (state.adminMailFilter || "").trim().toLowerCase();
+    const q = (state.adminEmailFilter || "").trim().toLowerCase();
     const visible = students.filter((s) => !q || `${s.rollNo} ${s.name} ${s.username} ${s.departmentName || ""}`.toLowerCase().includes(q));
     if (visible.length === 0) {
-      admMailStuChecklist.innerHTML = `<div class="empty-box" style="padding:10px;">No students match filter.</div>`;
+      admEmailStuChecklist.innerHTML = `<div class="empty-box" style="padding:10px;">No students match filter.</div>`;
       return;
     }
-    admMailStuChecklist.innerHTML = visible.map((s) => `
+    admEmailStuChecklist.innerHTML = visible.map((s) => `
       <label style="display:flex; align-items:center; gap:8px; padding:5px 8px; border-radius:8px; background:rgba(15,23,42,0.03); cursor:pointer; font-size:0.86rem;">
-        <input type="checkbox" data-adm-mail-chk="${esc(s.id)}" ${state.adminMailSelectedIds.has(s.id) ? "checked" : ""} />
+        <input type="checkbox" data-adm-email-chk="${esc(s.id)}" ${state.adminEmailSelectedIds.has(s.id) ? "checked" : ""} />
         <strong class="mono">${esc(s.rollNo)}</strong>
         <span>${esc(s.name)}</span>
-        <span class="muted">(${esc(s.username || "")})</span>
+        <span class="muted">(${esc(s.username || "no email")})</span>
       </label>
     `).join("");
 
-    admMailStuChecklist.querySelectorAll("[data-adm-mail-chk]").forEach((chk) => {
+    admEmailStuChecklist.querySelectorAll("[data-adm-email-chk]").forEach((chk) => {
       chk.addEventListener("change", () => {
-        const sid = chk.dataset.admMailChk;
-        if (chk.checked) state.adminMailSelectedIds.add(sid);
-        else state.adminMailSelectedIds.delete(sid);
-        updateAdminMailRecipientPreview();
+        const sid = chk.dataset.admEmailChk;
+        if (chk.checked) state.adminEmailSelectedIds.add(sid);
+        else state.adminEmailSelectedIds.delete(sid);
+        updateAdminEmailRecipientPreview();
       });
     });
   }
 
-  function renderAdminMailSection() {
+  function renderAdminEmailSection() {
     const d = state.adminData;
     if (!d) return;
-    const mailData = d.mailData || { inbox: [], sent: [], unreadCount: 0 };
-    const unread = Number(mailData.unreadCount || d.unreadMailCount || 0);
+    const emailData = d.emailData || { smtpConfig: null, sent: [] };
+    const smtp = emailData.smtpConfig || {};
 
-    [admMailTabBadge, admMailNavBadge].forEach((badge) => {
-      if (!badge) return;
-      badge.textContent = String(unread);
-      badge.classList.toggle("hidden", unread === 0);
-    });
+    if (admSmtpBadge) {
+      if (smtp.configured) {
+        admSmtpBadge.textContent = `Ready · ${smtp.senderEmail || ""}`;
+        admSmtpBadge.className = "count-pill count-mint";
+      } else {
+        admSmtpBadge.textContent = "App Password Needed";
+        admSmtpBadge.className = "count-pill count-peach";
+      }
+    }
+    if (admSmtpUser && !admSmtpUser.value) {
+      admSmtpUser.value = smtp.senderEmail || (state.adminUser?.username && state.adminUser.username.includes("@") ? state.adminUser.username : "");
+    }
+    if (admSmtpHost && !admSmtpHost.value && smtp.host) {
+      admSmtpHost.value = smtp.host;
+    }
+    if (admSmtpPort && !admSmtpPort.value && smtp.port) {
+      admSmtpPort.value = String(smtp.port);
+    }
+    if (btnAdmSmtpClear) {
+      btnAdmSmtpClear.classList.toggle("hidden", smtp.source !== "admin_session");
+    }
 
-    if (admMailGroupDept) {
-      const prevD = admMailGroupDept.value;
+    if (admEmailGroupDept) {
+      const prevD = admEmailGroupDept.value;
       const depts = Array.isArray(d.departments) ? d.departments : [];
-      admMailGroupDept.innerHTML = `<option value="">All Departments</option>` +
+      admEmailGroupDept.innerHTML = `<option value="">All Departments</option>` +
         depts.map((dep) => `<option value="${esc(dep.id)}">${esc(dep.name)}</option>`).join("");
-      if (prevD && depts.some((dep) => dep.id === prevD)) admMailGroupDept.value = prevD;
+      if (prevD && depts.some((dep) => dep.id === prevD)) admEmailGroupDept.value = prevD;
     }
-    if (admMailGroupSec) {
-      const prevS = admMailGroupSec.value;
-      const deptId = admMailGroupDept ? admMailGroupDept.value : "";
+    if (admEmailGroupSec) {
+      const prevS = admEmailGroupSec.value;
+      const deptId = admEmailGroupDept ? admEmailGroupDept.value : "";
       const secs = (Array.isArray(d.sections) ? d.sections : []).filter((sec) => !deptId || sec.departmentId === deptId);
-      admMailGroupSec.innerHTML = `<option value="">All Sections</option>` +
+      admEmailGroupSec.innerHTML = `<option value="">All Sections</option>` +
         secs.map((sec) => `<option value="${esc(sec.id)}">${esc(sec.name)}${sec.departmentName ? ` (${esc(sec.departmentName)})` : ""}</option>`).join("");
-      if (prevS && secs.some((sec) => sec.id === prevS)) admMailGroupSec.value = prevS;
+      if (prevS && secs.some((sec) => sec.id === prevS)) admEmailGroupSec.value = prevS;
     }
 
-    const scope = admMailScope ? admMailScope.value : "all";
-    if (admMailGroupBox) admMailGroupBox.classList.toggle("hidden", scope !== "group");
-    if (admMailSelectedBox) admMailSelectedBox.classList.toggle("hidden", scope !== "selected");
-    renderAdminMailChecklist();
-    updateAdminMailRecipientPreview();
+    const scope = admEmailScope ? admEmailScope.value : "all";
+    if (admEmailGroupBox) admEmailGroupBox.classList.toggle("hidden", scope !== "group");
+    if (admEmailSelectedBox) admEmailSelectedBox.classList.toggle("hidden", scope !== "selected");
+    renderAdminEmailChecklist();
+    updateAdminEmailRecipientPreview();
 
-    if (admMailInboxCount) admMailInboxCount.textContent = String(mailData.inbox.length);
-    if (admMailInboxList) {
-      admMailInboxList.innerHTML = mailData.inbox.length ? mailData.inbox.map((m) => `
-        <article class="admin-card-item" style="${m.unread ? "border-color: var(--peach); background: rgba(251,146,60,0.06);" : ""}">
-          <div class="admin-card-top">
-            <div>
-              <strong>${esc(m.subject)}</strong>
-              <div class="admin-card-meta">
-                <span>From: <strong class="mono">${esc(m.senderRollNo)}</strong> ${esc(m.senderName)} (${esc(m.senderUsername)})</span>
-                <span>· ${esc(formatDateTime(m.createdAt))}</span>
-              </div>
-            </div>
-            <div class="fac-actions">
-              ${m.unread ? `<button type="button" class="btn btn-soft btn-sm" data-adm-mail-read="${esc(m.id)}">Mark Read</button>` : `<span class="thanks-tag">Read</span>`}
-              <button type="button" class="btn btn-mint btn-sm" data-adm-mail-reply-stu="${esc(m.senderId)}" data-adm-mail-reply-subj="${esc(m.subject)}">Reply</button>
-            </div>
-          </div>
-          <p style="margin: 8px 0 0; font-size: 0.9rem; white-space: pre-wrap;">${esc(m.body)}</p>
-        </article>
-      `).join("") : `<div class="empty-box">No mails received from students yet.</div>`;
-
-      admMailInboxList.querySelectorAll("[data-adm-mail-read]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          try {
-            const res = await apiPost(`/api/admin/mail/${encodeURIComponent(btn.dataset.admMailRead)}/read`, {});
-            if (state.adminData) {
-              state.adminData.mailData = res.mailData;
-              state.adminData.unreadMailCount = res.mailData.unreadCount;
-            }
-            renderAdminMailSection();
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-      });
-
-      admMailInboxList.querySelectorAll("[data-adm-mail-reply-stu]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const sid = btn.dataset.admMailReplyStu;
-          const prevSubj = btn.dataset.admMailReplySubj || "";
-          if (sid) state.adminMailSelectedIds = new Set([sid]);
-          if (admMailScope) admMailScope.value = "selected";
-          if (admMailSubject) admMailSubject.value = prevSubj.toLowerCase().startsWith("re:") ? prevSubj : `Re: ${prevSubj}`.slice(0, 140);
-          renderAdminMailSection();
-          if (admMailBody) admMailBody.focus();
-        });
-      });
-    }
-
-    if (admMailSentCount) admMailSentCount.textContent = String(mailData.sent.length);
-    if (admMailSentList) {
-      admMailSentList.innerHTML = mailData.sent.length ? mailData.sent.map((m) => `
+    const sentLogs = Array.isArray(emailData.sent) ? emailData.sent : [];
+    if (admEmailSentCount) admEmailSentCount.textContent = String(sentLogs.length);
+    if (admEmailSentList) {
+      admEmailSentList.innerHTML = sentLogs.length ? sentLogs.map((m) => `
         <article class="admin-card-item">
           <div class="admin-card-top">
             <div>
               <strong>${esc(m.subject)}</strong>
               <div class="admin-card-meta">
-                <span>To: <strong>${esc(m.recipientSummary)}</strong> (${esc(Number(m.recipientCount) || 0)} student${m.recipientCount === 1 ? "" : "s"})</span>
+                <span>From: <strong>${esc(m.fromEmail || "")}</strong></span>
+                <span>· To: <strong>${esc(m.recipientSummary)}</strong></span>
                 <span>· ${esc(formatDateTime(m.createdAt))}</span>
               </div>
             </div>
-            <span class="thanks-tag">${m.smtpSummary && m.smtpSummary.configured ? `SMTP ${esc(Number(m.smtpSummary.sent) || 0)}/${esc(Number(m.smtpSummary.attempted) || 0)}` : "Delivered"}</span>
+            <span class="thanks-tag">Sent ${esc(Number(m.sent) || 0)}/${esc(Number(m.recipientCount) || 0)}</span>
           </div>
-          <p style="margin: 6px 0 0; font-size: 0.88rem; white-space: pre-wrap;">${esc(m.body)}</p>
+          <p style="margin: 6px 0 0; font-size: 0.88rem; white-space: pre-wrap;">${esc(m.bodyPreview || "")}</p>
         </article>
-      `).join("") : `<div class="empty-box">No mails sent by Admin yet.</div>`;
+      `).join("") : `<div class="empty-box">No emails sent to students yet.</div>`;
     }
   }
 
-  async function loadAdminMail() {
+  async function loadAdminEmailData() {
     if (state.role !== "admin") return;
     try {
-      const res = await apiRequest("/api/admin/mail", "GET");
+      const res = await apiRequest("/api/admin/email-config", "GET");
       if (state.adminData) {
-        state.adminData.mailData = { inbox: res.inbox || [], sent: res.sent || [], unreadCount: res.unreadCount || 0 };
-        state.adminData.unreadMailCount = res.unreadCount || 0;
-        renderAdminMailSection();
+        state.adminData.emailData = { smtpConfig: res.smtpConfig, sent: res.sent || [] };
+        renderAdminEmailSection();
       }
-    } catch (_) {}
-  }
-
-  function renderStudentMail() {
-    const md = state.studentMailData || { inbox: [], sent: [], unreadCount: 0, admins: [] };
-    if (stuMailAdminSelect) {
-      const prev = stuMailAdminSelect.value;
-      const admins = Array.isArray(md.admins) ? md.admins : [];
-      stuMailAdminSelect.innerHTML = `<option value="">All Admins</option>` +
-        admins.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.collegeName ? ` (${esc(a.collegeName)})` : ""}</option>`).join("");
-      if (prev && admins.some((a) => a.id === prev)) stuMailAdminSelect.value = prev;
-    }
-    const unread = Number(md.unreadCount || 0);
-    if (stuMailUnreadPill) {
-      stuMailUnreadPill.textContent = `${unread} unread`;
-      stuMailUnreadPill.classList.toggle("hidden", unread === 0);
-    }
-    if (stuMailInboxCount) stuMailInboxCount.textContent = String((md.inbox || []).length);
-    if (stuMailInboxList) {
-      stuMailInboxList.innerHTML = md.inbox && md.inbox.length ? md.inbox.map((m) => `
-        <article class="admin-card-item" style="${m.unread ? "border-color: var(--peach); background: rgba(251,146,60,0.06);" : ""}">
-          <div class="admin-card-top">
-            <div>
-              <strong>${esc(m.subject)}</strong>
-              <div class="admin-card-meta">
-                <span>From: <strong>${esc(m.senderName)}</strong></span>
-                <span>· Scope: ${esc(m.recipientSummary)}</span>
-                <span>· ${esc(formatDateTime(m.createdAt))}</span>
-              </div>
-            </div>
-            <div class="fac-actions">
-              ${m.unread ? `<button type="button" class="btn btn-soft btn-sm" data-stu-mail-read="${esc(m.id)}">Mark Read</button>` : `<span class="thanks-tag">Read</span>`}
-            </div>
-          </div>
-          <p style="margin: 8px 0 0; font-size: 0.9rem; white-space: pre-wrap;">${esc(m.body)}</p>
-        </article>
-      `).join("") : `<div class="empty-box">No mails from Admin yet.</div>`;
-
-      stuMailInboxList.querySelectorAll("[data-stu-mail-read]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          try {
-            const res = await apiPost(`/api/student/mail/${encodeURIComponent(btn.dataset.stuMailRead)}/read`, {});
-            state.studentMailData = res.mailData;
-            renderStudentMail();
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-      });
-    }
-    if (stuMailSentCount) stuMailSentCount.textContent = String((md.sent || []).length);
-    if (stuMailSentList) {
-      stuMailSentList.innerHTML = md.sent && md.sent.length ? md.sent.map((m) => `
-        <article class="admin-card-item">
-          <div class="admin-card-top">
-            <div>
-              <strong>${esc(m.subject)}</strong>
-              <div class="admin-card-meta">
-                <span>To: <strong>${esc(m.recipientSummary)}</strong></span>
-                <span>· ${esc(formatDateTime(m.createdAt))}</span>
-              </div>
-            </div>
-            <span class="thanks-tag">Sent</span>
-          </div>
-          <p style="margin: 6px 0 0; font-size: 0.88rem; white-space: pre-wrap;">${esc(m.body)}</p>
-        </article>
-      `).join("") : `<div class="empty-box">You have not mailed Admin yet.</div>`;
-    }
-  }
-
-  async function loadStudentMail() {
-    if (state.role !== "student") return;
-    try {
-      const res = await apiRequest("/api/student/mail", "GET");
-      state.studentMailData = res;
-      renderStudentMail();
     } catch (_) {}
   }
 
@@ -2668,7 +2888,6 @@
 
       syncStudentPauseState();
       renderStudentFeed();
-      loadStudentMail();
     } else if (state.role === "faculty") {
       identityPill.classList.remove("hidden", "student", "admin");
       identityPill.textContent = state.facultyName ? `Faculty · ${state.facultyName}` : "Faculty";
@@ -2760,9 +2979,19 @@
     state.students = [];
     state.blockedRolls = [];
     state.extractorPreviewRows = [];
-    state.studentMailData = null;
-    if (state.adminMailSelectedIds) state.adminMailSelectedIds.clear();
-    state.adminMailFilter = "";
+    state.deptInfoSearchQuery = "";
+    state.subjectSearchQuery = "";
+    state.deptInfoCreateOpen = false;
+    if (state.deptInfoExpandedFacIds) state.deptInfoExpandedFacIds.clear();
+    state.adminInfoCreateOpen = false;
+    if (admDeptInfoSearch) admDeptInfoSearch.value = "";
+    if (admSubjectSearch) admSubjectSearch.value = "";
+    if (admDeptInfoNameInput) admDeptInfoNameInput.value = "";
+    if (admDeptInfoCodeInput) admDeptInfoCodeInput.value = "";
+    state.studentSearchPanelOpen = false;
+    state.studentPasswordPanelOpen = false;
+    if (state.adminEmailSelectedIds) state.adminEmailSelectedIds.clear();
+    state.adminEmailFilter = "";
     if (reviewComment) {
       reviewComment.value = "";
       reviewComment.disabled = false;
@@ -2782,13 +3011,13 @@
       admClassesList,
       admFacultiesList,
       admStudentsList,
+      admStuSearchResults,
+      admDeptInfoList,
+      admSubjectsList,
       admAdminsList,
       admExtPreviewList,
-      admMailInboxList,
-      admMailSentList,
-      admMailStuChecklist,
-      stuMailInboxList,
-      stuMailSentList
+      admEmailSentList,
+      admEmailStuChecklist
     ].forEach((el) => {
       if (el) el.innerHTML = "";
     });
@@ -3263,17 +3492,17 @@
     btn.addEventListener("click", () => {
       setActiveAdminTab(btn.dataset.admTab);
       if (state.role === "admin") {
-        if (btn.dataset.admTab === "mail") loadAdminMail();
+        if (btn.dataset.admTab === "email") loadAdminEmailData();
         else loadAdminDashboard().catch(() => {});
       }
     });
   });
 
-  if (btnAdmViewMail) {
-    btnAdmViewMail.addEventListener("click", () => {
+  if (btnAdmViewEmail) {
+    btnAdmViewEmail.addEventListener("click", () => {
       setAdminViewMode("main");
-      setActiveAdminTab("mail");
-      loadAdminMail();
+      setActiveAdminTab("email");
+      loadAdminEmailData();
     });
   }
 
@@ -3289,6 +3518,14 @@
   }
 
   async function openAdminInfoDashboard(mode) {
+    state.studentSearchPanelOpen = false;
+    state.studentPasswordPanelOpen = false;
+    state.deptInfoCreateOpen = false;
+    if (state.deptInfoExpandedFacIds) state.deptInfoExpandedFacIds.clear();
+    state.adminInfoCreateOpen = false;
+    syncAdminStudentToolPanels();
+    syncAdminDeptCreatePanel();
+    syncAdminInfoCreatePanel();
     setAdminViewMode(mode);
     if (state.role === "admin") {
       try {
@@ -3299,14 +3536,11 @@
     }
   }
 
-  if (btnAdmViewStudentInfo) {
-    btnAdmViewStudentInfo.addEventListener("click", () => openAdminInfoDashboard("info-students"));
+  if (btnAdmViewInfoDashboard) {
+    btnAdmViewInfoDashboard.addEventListener("click", () => openAdminInfoDashboard("info-students"));
   }
-  if (btnAdmViewFacultyInfo) {
-    btnAdmViewFacultyInfo.addEventListener("click", () => openAdminInfoDashboard("info-faculties"));
-  }
-  if (btnAdmViewAdminInfo) {
-    btnAdmViewAdminInfo.addEventListener("click", () => openAdminInfoDashboard("info-admins"));
+  if (btnAdmViewSubjects) {
+    btnAdmViewSubjects.addEventListener("click", () => openAdminInfoDashboard("info-subjects"));
   }
   if (btnAdmViewExtractor) {
     btnAdmViewExtractor.addEventListener("click", () => openAdminInfoDashboard("info-extractor"));
@@ -3573,10 +3807,16 @@
       state.studentSearchYear = "";
       state.studentSearchSemester = "";
       state.studentSearchSec = "";
+      state.studentSearchPanelOpen = false;
+      state.studentPasswordPanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
-      state.facultySearchYear = "";
+      state.facultySearchSubject = "";
       state.facultySearchSemester = "";
+      state.deptInfoSearchQuery = "";
+      state.subjectSearchQuery = "";
+      state.deptInfoCreateOpen = false;
+      state.adminInfoCreateOpen = false;
       if (admStuSearch) admStuSearch.value = "";
       if (admStuSearchDept) admStuSearchDept.value = "";
       if (admStuSearchYear) admStuSearchYear.value = "";
@@ -3584,7 +3824,7 @@
       if (admStuSearchSec) admStuSearchSec.value = "";
       if (admFacSearch) admFacSearch.value = "";
       if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchYear) admFacSearchYear.value = "";
+      if (admFacSearchSubject) admFacSearchSubject.value = "";
       if (admFacSearchSemester) admFacSearchSemester.value = "";
       saveTabSession({
         role: "admin",
@@ -3627,10 +3867,16 @@
       state.studentSearchYear = "";
       state.studentSearchSemester = "";
       state.studentSearchSec = "";
+      state.studentSearchPanelOpen = false;
+      state.studentPasswordPanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
-      state.facultySearchYear = "";
+      state.facultySearchSubject = "";
       state.facultySearchSemester = "";
+      state.deptInfoSearchQuery = "";
+      state.subjectSearchQuery = "";
+      state.deptInfoCreateOpen = false;
+      state.adminInfoCreateOpen = false;
       if (admStuSearch) admStuSearch.value = "";
       if (admStuSearchDept) admStuSearchDept.value = "";
       if (admStuSearchYear) admStuSearchYear.value = "";
@@ -3638,7 +3884,7 @@
       if (admStuSearchSec) admStuSearchSec.value = "";
       if (admFacSearch) admFacSearch.value = "";
       if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchYear) admFacSearchYear.value = "";
+      if (admFacSearchSubject) admFacSearchSubject.value = "";
       if (admFacSearchSemester) admFacSearchSemester.value = "";
       saveTabSession({
         role: "admin",
@@ -4024,60 +4270,50 @@
     }
   });
 
-  if (admFacDeptSelect) {
-    admFacDeptSelect.addEventListener("change", () => {
-      const opt = admFacDeptSelect.options[admFacDeptSelect.selectedIndex];
-      if (admFacDeptSelect.value && admFacDept && !admFacDept.value.trim()) {
-        admFacDept.placeholder = opt ? opt.textContent : "Selected above";
+  async function submitDepartmentCreation({ nameInput, codeInput, onCreated }) {
+    try {
+      const res = await apiPost("/api/admin/departments", {
+        name: nameInput ? nameInput.value.trim() : "",
+        code: codeInput ? codeInput.value.trim() : ""
+      });
+      if (nameInput) nameInput.value = "";
+      if (codeInput) codeInput.value = "";
+      if (typeof onCreated === "function") onCreated(res);
+      state.adminData = res.dashboard;
+      renderAdminDashboard();
+      showToast(`Department ${res.department.name} added`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  if (btnAdmDeptInfoToggleCreate) {
+    btnAdmDeptInfoToggleCreate.addEventListener("click", () => {
+      state.deptInfoCreateOpen = !state.deptInfoCreateOpen;
+      syncAdminDeptCreatePanel();
+      if (state.deptInfoCreateOpen && admDeptInfoNameInput) {
+        admDeptInfoNameInput.focus();
       }
     });
   }
 
-  admFacultyForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      const res = await apiPost("/api/admin/faculties", {
-        name: admFacName.value.trim(),
-        departmentId: admFacDeptSelect ? admFacDeptSelect.value : "",
-        department: admFacDept.value.trim(),
-        year: admFacYear ? admFacYear.value.trim() : "",
-        semester: admFacSemester ? admFacSemester.value.trim() : "",
-        username: admFacUser.value.trim(),
-        password: admFacPass.value
-      });
-      admFacName.value = "";
-      if (admFacDeptSelect) admFacDeptSelect.value = "";
-      admFacDept.value = "";
-      if (admFacYear) admFacYear.value = "";
-      if (admFacSemester) admFacSemester.value = "";
-      admFacUser.value = "";
-      admFacPass.value = "";
-      state.adminData = res.dashboard;
-      renderAdminDashboard();
-      showToast(`Added faculty ${res.faculty.name}`);
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
+  if (btnAdmDeptInfoCloseCreate) {
+    btnAdmDeptInfoCloseCreate.addEventListener("click", () => {
+      state.deptInfoCreateOpen = false;
+      syncAdminDeptCreatePanel();
+    });
+  }
 
-  if (admFacDeptForm) {
-    admFacDeptForm.addEventListener("submit", async (e) => {
+  if (admDeptInfoCreateForm) {
+    admDeptInfoCreateForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const res = await apiPost("/api/admin/departments", {
-          name: admFacDeptNameInput ? admFacDeptNameInput.value.trim() : "",
-          code: admFacDeptCodeInput ? admFacDeptCodeInput.value.trim() : ""
-        });
-        if (admFacDeptNameInput) admFacDeptNameInput.value = "";
-        if (admFacDeptCodeInput) admFacDeptCodeInput.value = "";
-        state.selectedFacDeptId = res.department ? res.department.id : "";
-        state.facultyFilterMode = "dept";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(`Department ${res.department.name} added`);
-      } catch (err) {
-        showToast(err.message);
-      }
+      await submitDepartmentCreation({
+        nameInput: admDeptInfoNameInput,
+        codeInput: admDeptInfoCodeInput,
+        onCreated: () => {
+          if (admDeptInfoNameInput) admDeptInfoNameInput.focus();
+        }
+      });
     });
   }
 
@@ -4138,8 +4374,8 @@
     renderAdminDashboard();
   });
 
-  wireSearchInput(admFacSearchYear, (val) => {
-    state.facultySearchYear = val;
+  wireSearchInput(admFacSearchSubject, (val) => {
+    state.facultySearchSubject = val;
     renderAdminDashboard();
   });
 
@@ -4156,11 +4392,11 @@
   if (btnAdmFacSearchClear) {
     btnAdmFacSearchClear.addEventListener("click", () => {
       state.facultySearchDept = "";
-      state.facultySearchYear = "";
+      state.facultySearchSubject = "";
       state.facultySearchSemester = "";
       state.facultySearchQuery = "";
       if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchYear) admFacSearchYear.value = "";
+      if (admFacSearchSubject) admFacSearchSubject.value = "";
       if (admFacSearchSemester) admFacSearchSemester.value = "";
       if (admFacSearch) {
         admFacSearch.value = "";
@@ -4190,10 +4426,77 @@
     renderAdminDashboard();
   });
 
+  wireSearchInput(admDeptInfoSearch, (val) => {
+    state.deptInfoSearchQuery = val;
+    renderAdminDashboard();
+  });
+
+  wireSearchInput(admSubjectSearch, (val) => {
+    state.subjectSearchQuery = val;
+    renderAdminDashboard();
+  });
+
+  if (admSubjectForm) {
+    admSubjectForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiPost("/api/admin/subjects", {
+          name: admSubjectNameInput ? admSubjectNameInput.value.trim() : "",
+          code: admSubjectCodeInput ? admSubjectCodeInput.value.trim() : "",
+          departmentId: admSubjectDeptSelect ? admSubjectDeptSelect.value : ""
+        });
+        if (admSubjectNameInput) admSubjectNameInput.value = "";
+        if (admSubjectCodeInput) admSubjectCodeInput.value = "";
+        state.adminData = res.dashboard;
+        renderAdminDashboard();
+        showToast(`Subject ${res.subject.name} added`);
+        if (admSubjectNameInput) admSubjectNameInput.focus();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
   wireSearchInput(admStuSearch, (val) => {
     state.studentSearchQuery = val;
     renderAdminDashboard();
   });
+
+  if (btnAdmOpenStuSearch) {
+    btnAdmOpenStuSearch.addEventListener("click", () => {
+      state.studentSearchPanelOpen = !state.studentSearchPanelOpen;
+      if (state.studentSearchPanelOpen) state.studentPasswordPanelOpen = false;
+      syncAdminStudentToolPanels();
+      if (state.studentSearchPanelOpen && admStuSearch) {
+        admStuSearch.focus();
+      }
+    });
+  }
+
+  if (btnAdmCloseStuSearch) {
+    btnAdmCloseStuSearch.addEventListener("click", () => {
+      state.studentSearchPanelOpen = false;
+      syncAdminStudentToolPanels();
+    });
+  }
+
+  if (btnAdmOpenStuPassword) {
+    btnAdmOpenStuPassword.addEventListener("click", () => {
+      state.studentPasswordPanelOpen = !state.studentPasswordPanelOpen;
+      if (state.studentPasswordPanelOpen) state.studentSearchPanelOpen = false;
+      syncAdminStudentToolPanels();
+      if (state.studentPasswordPanelOpen && admChgStuSelect) {
+        admChgStuSelect.focus();
+      }
+    });
+  }
+
+  if (btnAdmCloseStuPassword) {
+    btnAdmCloseStuPassword.addEventListener("click", () => {
+      state.studentPasswordPanelOpen = false;
+      syncAdminStudentToolPanels();
+    });
+  }
 
   if (btnAdmStuSearchClear) {
     btnAdmStuSearchClear.addEventListener("click", () => {
@@ -4218,18 +4521,18 @@
     admInfoFacultyForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const chosenDeptId = admInfoFacDeptSelect ? admInfoFacDeptSelect.value : "";
         const res = await apiPost("/api/admin/faculties", {
           name: admInfoFacName ? admInfoFacName.value.trim() : "",
-          departmentId: state.selectedFacDeptId || "",
-          department: admInfoFacDept ? admInfoFacDept.value.trim() : "",
-          year: admInfoFacYear ? admInfoFacYear.value.trim() : "",
+          departmentId: chosenDeptId || state.selectedFacDeptId || "",
+          subjects: admInfoFacSubjects ? admInfoFacSubjects.value.trim() : "",
           semester: admInfoFacSemester ? admInfoFacSemester.value.trim() : "",
           username: admInfoFacUser ? admInfoFacUser.value.trim() : "",
           password: admInfoFacPass ? admInfoFacPass.value : ""
         });
         if (admInfoFacName) admInfoFacName.value = "";
-        if (admInfoFacDept) admInfoFacDept.value = "";
-        if (admInfoFacYear) admInfoFacYear.value = "";
+        if (admInfoFacDeptSelect) admInfoFacDeptSelect.value = state.selectedFacDeptId || "";
+        if (admInfoFacSubjects) admInfoFacSubjects.value = "";
         if (admInfoFacSemester) admInfoFacSemester.value = "";
         if (admInfoFacUser) admInfoFacUser.value = "";
         if (admInfoFacPass) admInfoFacPass.value = "";
@@ -4245,22 +4548,15 @@
   if (admDeptForm) {
     admDeptForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const res = await apiPost("/api/admin/departments", {
-          name: admDeptNameInput ? admDeptNameInput.value.trim() : "",
-          code: admDeptCodeInput ? admDeptCodeInput.value.trim() : ""
-        });
-        if (admDeptNameInput) admDeptNameInput.value = "";
-        if (admDeptCodeInput) admDeptCodeInput.value = "";
-        state.selectedDeptId = res.department ? res.department.id : "";
-        state.selectedSectionId = "";
-        state.studentFilterMode = "all";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(`Department ${res.department.name} added`);
-      } catch (err) {
-        showToast(err.message);
-      }
+      await submitDepartmentCreation({
+        nameInput: admDeptNameInput,
+        codeInput: admDeptCodeInput,
+        onCreated: (res) => {
+          state.selectedDeptId = res.department ? res.department.id : "";
+          state.selectedSectionId = "";
+          state.studentFilterMode = "all";
+        }
+      });
     });
   }
 
@@ -4338,7 +4634,6 @@
           password: admSecStuPass ? admSecStuPass.value : "",
           year: admSecStuYear ? admSecStuYear.value.trim() : "",
           semester: admSecStuSemester ? admSecStuSemester.value.trim() : "",
-          roomCode: admSecStuRoom ? admSecStuRoom.value.trim().toUpperCase() : "",
           departmentId: state.selectedDeptId || "",
           sectionId: state.selectedSectionId || ""
         });
@@ -4348,7 +4643,6 @@
         if (admSecStuPass) admSecStuPass.value = "";
         if (admSecStuYear) admSecStuYear.value = "";
         if (admSecStuSemester) admSecStuSemester.value = "";
-        if (admSecStuRoom) admSecStuRoom.value = "";
         state.adminData = res.dashboard;
         renderAdminDashboard();
         showToast(`Student ${res.student.rollNo} created`);
@@ -4498,7 +4792,6 @@
             <label class="field"><span>Year</span><input type="text" list="spot-year-options" data-ext-field="year" value="${esc(r.year || "")}" autocomplete="off" /></label>
             <label class="field"><span>Semester (1/2)</span><input type="text" list="spot-semester-options" data-ext-field="semester" value="${esc(r.semester || "")}" autocomplete="off" /></label>
             ${!isFaculty ? `<label class="field"><span>Section</span><input type="text" data-ext-field="section" value="${esc(r.section || "")}" autocomplete="off" /></label>` : ""}
-            ${!isFaculty ? `<label class="field"><span>Room (opt)</span><input type="text" class="mono" data-ext-field="room_code" value="${esc(r.room_code || "")}" autocomplete="off" /></label>` : ""}
           </form>
         </article>
       `;
@@ -4706,25 +4999,67 @@
     });
   }
 
-  admAssignForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  async function submitCreateAdmin({ nameInput, collegeInput, userInput, passInput, onCreated }) {
     try {
       const res = await apiPost("/api/admin/assign-admin", {
-        name: admNewName.value.trim(),
-        collegeName: admNewCollege.value.trim(),
-        username: admNewUser.value.trim(),
-        password: admNewPass.value
+        name: nameInput ? nameInput.value.trim() : "",
+        collegeName: collegeInput ? collegeInput.value.trim() : "",
+        username: userInput ? userInput.value.trim() : "",
+        password: passInput ? passInput.value : ""
       });
-      admNewName.value = "";
-      admNewCollege.value = "";
-      admNewUser.value = "";
-      admNewPass.value = "";
+      if (nameInput) nameInput.value = "";
+      if (collegeInput) collegeInput.value = "";
+      if (userInput) userInput.value = "";
+      if (passInput) passInput.value = "";
+      if (typeof onCreated === "function") onCreated(res);
       state.adminData = res.dashboard;
       renderAdminDashboard();
       showToast("Admin added");
     } catch (err) {
       showToast(err.message);
     }
+  }
+
+  if (btnAdmInfoToggleCreateAdmin) {
+    btnAdmInfoToggleCreateAdmin.addEventListener("click", () => {
+      state.adminInfoCreateOpen = !state.adminInfoCreateOpen;
+      syncAdminInfoCreatePanel();
+      if (state.adminInfoCreateOpen && admInfoNewName) {
+        admInfoNewName.focus();
+      }
+    });
+  }
+
+  if (btnAdmInfoCloseCreateAdmin) {
+    btnAdmInfoCloseCreateAdmin.addEventListener("click", () => {
+      state.adminInfoCreateOpen = false;
+      syncAdminInfoCreatePanel();
+    });
+  }
+
+  if (admInfoCreateAdminForm) {
+    admInfoCreateAdminForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await submitCreateAdmin({
+        nameInput: admInfoNewName,
+        collegeInput: admInfoNewCollege,
+        userInput: admInfoNewUser,
+        passInput: admInfoNewPass,
+        onCreated: () => {
+          state.adminInfoCreateOpen = false;
+        }
+      });
+    });
+  }
+
+  admAssignForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await submitCreateAdmin({
+      nameInput: admNewName,
+      collegeInput: admNewCollege,
+      userInput: admNewUser,
+      passInput: admNewPass
+    });
   });
 
   if (admChangeStuPassForm) {
@@ -4752,117 +5087,139 @@
     });
   }
 
-  if (admMailScope) {
-    admMailScope.addEventListener("change", () => renderAdminMailSection());
-  }
-  if (admMailGroupDept) {
-    admMailGroupDept.addEventListener("change", () => renderAdminMailSection());
-  }
-  [admMailGroupSec, admMailGroupYear, admMailGroupSemester].forEach((el) => {
-    if (el) el.addEventListener("input", () => updateAdminMailRecipientPreview());
-    if (el && el.tagName === "SELECT") el.addEventListener("change", () => updateAdminMailRecipientPreview());
-  });
-  if (admMailStuFilter) {
-    admMailStuFilter.addEventListener("input", () => {
-      state.adminMailFilter = admMailStuFilter.value;
-      renderAdminMailChecklist();
-    });
-  }
-  if (btnAdmMailSelectAll) {
-    btnAdmMailSelectAll.addEventListener("click", () => {
-      const students = state.adminData?.students || [];
-      const q = (state.adminMailFilter || "").trim().toLowerCase();
-      students
-        .filter((s) => !q || `${s.rollNo} ${s.name} ${s.username} ${s.departmentName || ""}`.toLowerCase().includes(q))
-        .forEach((s) => state.adminMailSelectedIds.add(s.id));
-      renderAdminMailChecklist();
-      updateAdminMailRecipientPreview();
-    });
-  }
-  if (btnAdmMailClear) {
-    btnAdmMailClear.addEventListener("click", () => {
-      state.adminMailSelectedIds.clear();
-      renderAdminMailChecklist();
-      updateAdminMailRecipientPreview();
-    });
-  }
-  if (btnAdmMailRefresh) {
-    btnAdmMailRefresh.addEventListener("click", () => loadAdminMail());
-  }
-  if (admMailForm) {
-    admMailForm.addEventListener("submit", async (e) => {
+  if (admSmtpForm) {
+    admSmtpForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (admMailStatus) admMailStatus.classList.add("hidden");
-      const scope = admMailScope ? admMailScope.value : "all";
-      const subject = admMailSubject ? admMailSubject.value.trim() : "";
-      const body = admMailBody ? admMailBody.value.trim() : "";
-      const payload = { scope, subject, body };
-      if (scope === "group") {
-        payload.departmentId = admMailGroupDept ? admMailGroupDept.value : "";
-        payload.sectionId = admMailGroupSec ? admMailGroupSec.value : "";
-        payload.year = admMailGroupYear ? admMailGroupYear.value.trim() : "";
-        payload.semester = admMailGroupSemester ? admMailGroupSemester.value.trim() : "";
-      } else if (scope === "selected") {
-        payload.studentIds = Array.from(state.adminMailSelectedIds);
-      }
       try {
-        const res = await apiPost("/api/admin/mail", payload);
-        if (admMailSubject) admMailSubject.value = "";
-        if (admMailBody) admMailBody.value = "";
+        const res = await apiPost("/api/admin/email-config", {
+          senderEmail: admSmtpUser ? admSmtpUser.value.trim() : "",
+          appPassword: admSmtpPass ? admSmtpPass.value.trim() : "",
+          smtpHost: admSmtpHost ? admSmtpHost.value.trim() : "smtp.gmail.com",
+          smtpPort: admSmtpPort ? Number(admSmtpPort.value || 587) : 587
+        });
+        if (admSmtpPass) admSmtpPass.value = "";
         if (state.adminData) {
-          state.adminData.mailData = res.mailData;
-          state.adminData.unreadMailCount = res.mailData.unreadCount;
-          renderAdminMailSection();
+          state.adminData.emailData = { smtpConfig: res.smtpConfig, sent: res.sent || [] };
+          renderAdminEmailSection();
         }
-        const smtpNote = res.smtpSummary && res.smtpSummary.configured
-          ? ` (SMTP sent ${res.smtpSummary.sent}/${res.smtpSummary.attempted})`
-          : " (Delivered to student inbox)";
-        if (admMailStatus) {
-          admMailStatus.textContent = `Mail sent to ${res.recipientCount} student(s)${smtpNote}.`;
-          admMailStatus.style.color = "var(--mint)";
-          admMailStatus.classList.remove("hidden");
-        }
-        showToast(`Mail sent to ${res.recipientCount} student(s)`);
+        showToast("Sender Gmail / SMTP settings saved");
       } catch (err) {
-        if (admMailStatus) {
-          admMailStatus.textContent = err.message;
-          admMailStatus.style.color = "var(--peach)";
-          admMailStatus.classList.remove("hidden");
-        }
         showToast(err.message);
       }
     });
   }
 
-  if (btnStuMailRefresh) {
-    btnStuMailRefresh.addEventListener("click", () => loadStudentMail());
-  }
-  if (stuMailForm) {
-    stuMailForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (stuMailStatus) stuMailStatus.classList.add("hidden");
-      const adminId = stuMailAdminSelect ? stuMailAdminSelect.value : "";
-      const subject = stuMailSubject ? stuMailSubject.value.trim() : "";
-      const body = stuMailBody ? stuMailBody.value.trim() : "";
+  if (btnAdmSmtpClear) {
+    btnAdmSmtpClear.addEventListener("click", async () => {
       try {
-        const res = await apiPost("/api/student/mail", { adminId, subject, body });
-        if (stuMailSubject) stuMailSubject.value = "";
-        if (stuMailBody) stuMailBody.value = "";
-        state.studentMailData = res.mailData;
-        renderStudentMail();
-        if (stuMailStatus) {
-          stuMailStatus.textContent = "Mail delivered to Admin Inbox.";
-          stuMailStatus.style.color = "var(--mint)";
-          stuMailStatus.classList.remove("hidden");
+        const res = await apiRequest("/api/admin/email-config", "DELETE");
+        if (state.adminData) {
+          state.adminData.emailData = { smtpConfig: res.smtpConfig, sent: res.sent || [] };
+          renderAdminEmailSection();
         }
-        showToast("Mail sent to Admin");
+        showToast("Saved sender password cleared");
       } catch (err) {
-        if (stuMailStatus) {
-          stuMailStatus.textContent = err.message;
-          stuMailStatus.style.color = "var(--peach)";
-          stuMailStatus.classList.remove("hidden");
+        showToast(err.message);
+      }
+    });
+  }
+
+  if (admEmailScope) {
+    admEmailScope.addEventListener("change", () => renderAdminEmailSection());
+  }
+  if (admEmailGroupDept) {
+    admEmailGroupDept.addEventListener("change", () => renderAdminEmailSection());
+  }
+  [admEmailGroupSec, admEmailGroupYear, admEmailGroupSemester].forEach((el) => {
+    if (el) el.addEventListener("input", () => updateAdminEmailRecipientPreview());
+    if (el && el.tagName === "SELECT") el.addEventListener("change", () => updateAdminEmailRecipientPreview());
+  });
+  if (admEmailStuFilter) {
+    admEmailStuFilter.addEventListener("input", () => {
+      state.adminEmailFilter = admEmailStuFilter.value;
+      renderAdminEmailChecklist();
+    });
+  }
+  if (btnAdmEmailSelectAll) {
+    btnAdmEmailSelectAll.addEventListener("click", () => {
+      const students = state.adminData?.students || [];
+      const q = (state.adminEmailFilter || "").trim().toLowerCase();
+      students
+        .filter((s) => !q || `${s.rollNo} ${s.name} ${s.username} ${s.departmentName || ""}`.toLowerCase().includes(q))
+        .forEach((s) => state.adminEmailSelectedIds.add(s.id));
+      renderAdminEmailChecklist();
+      updateAdminEmailRecipientPreview();
+    });
+  }
+  if (btnAdmEmailClear) {
+    btnAdmEmailClear.addEventListener("click", () => {
+      state.adminEmailSelectedIds.clear();
+      renderAdminEmailChecklist();
+      updateAdminEmailRecipientPreview();
+    });
+  }
+  if (btnAdmEmailRefresh) {
+    btnAdmEmailRefresh.addEventListener("click", () => loadAdminEmailData());
+  }
+  if (admEmailForm) {
+    admEmailForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (admEmailStatus) admEmailStatus.classList.add("hidden");
+      const scope = admEmailScope ? admEmailScope.value : "all";
+      const subject = admEmailSubject ? admEmailSubject.value.trim() : "";
+      const body = admEmailBody ? admEmailBody.value.trim() : "";
+      const payload = { scope, subject, body };
+      if (scope === "group") {
+        payload.departmentId = admEmailGroupDept ? admEmailGroupDept.value : "";
+        payload.sectionId = admEmailGroupSec ? admEmailGroupSec.value : "";
+        payload.year = admEmailGroupYear ? admEmailGroupYear.value.trim() : "";
+        payload.semester = admEmailGroupSemester ? admEmailGroupSemester.value.trim() : "";
+      } else if (scope === "selected") {
+        payload.studentIds = Array.from(state.adminEmailSelectedIds);
+      }
+      if (admSmtpPass && admSmtpPass.value.trim()) {
+        payload.appPassword = admSmtpPass.value.trim();
+      }
+      if (admSmtpUser && admSmtpUser.value.trim()) {
+        payload.senderEmail = admSmtpUser.value.trim();
+      }
+      if (admSmtpHost && admSmtpHost.value.trim()) {
+        payload.smtpHost = admSmtpHost.value.trim();
+      }
+      if (admSmtpPort && admSmtpPort.value.trim()) {
+        payload.smtpPort = Number(admSmtpPort.value.trim());
+      }
+      const btnSendEmail = document.getElementById("btn-adm-email-send");
+      if (btnSendEmail) {
+        btnSendEmail.disabled = true;
+        btnSendEmail.textContent = "Sending Email...";
+      }
+      try {
+        const res = await apiPost("/api/admin/send-email", payload);
+        if (admEmailSubject) admEmailSubject.value = "";
+        if (admEmailBody) admEmailBody.value = "";
+        if (state.adminData) {
+          state.adminData.emailData = res.emailData;
+          renderAdminEmailSection();
+        }
+        if (admEmailStatus) {
+          admEmailStatus.textContent = `Sent real email from ${res.fromEmail} to ${res.sent}/${res.attempted} student email inbox(es).`;
+          admEmailStatus.style.color = "var(--mint)";
+          admEmailStatus.classList.remove("hidden");
+        }
+        showToast(`Email sent to ${res.sent} student(s)`);
+      } catch (err) {
+        if (admEmailStatus) {
+          admEmailStatus.textContent = err.message;
+          admEmailStatus.style.color = "var(--peach)";
+          admEmailStatus.classList.remove("hidden");
         }
         showToast(err.message);
+      } finally {
+        if (btnSendEmail) {
+          btnSendEmail.disabled = false;
+          btnSendEmail.textContent = "Send Real Email to Students →";
+        }
       }
     });
   }
