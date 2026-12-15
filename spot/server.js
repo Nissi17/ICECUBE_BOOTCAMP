@@ -2214,6 +2214,11 @@ function serveStatic(req, reqPath, res) {
     }
 
     const acceptEnc = String(req.headers["accept-encoding"] || "");
+    if (req.method === "HEAD") {
+      res.writeHead(200, headers);
+      res.end();
+      return;
+    }
     if (content.length >= 1024 && /\bgzip\b/i.test(acceptEnc)) {
       zlib.gzip(content, (gzErr, compressed) => {
         if (!gzErr) {
@@ -2278,6 +2283,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     const origin = getRequestOrigin(req);
+    const lanUrls = getLocalUrls(PORT);
     const safeRoomCode = room && (isAuthenticated || !reqRoomCode) ? room.roomCode : "";
     const safeClassName = room && isAuthenticated ? room.className : "";
     json(res, 200, {
@@ -2286,6 +2292,7 @@ const server = http.createServer(async (req, res) => {
       defaultRoomCode: isAuthenticated ? defaultRoomCode : "",
       port: PORT,
       primaryUrl: safeRoomCode ? `${origin}/?room=${safeRoomCode}` : origin,
+      networkUrls: lanUrls.map((u) => (safeRoomCode ? `${u}/?room=${safeRoomCode}` : u)),
       setupKeyRequired: Boolean((process.env.ADMIN_SETUP_KEY || "").trim()),
       classes: visibleClasses
     });
@@ -5885,7 +5892,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "GET") {
+  if (req.method === "GET" || req.method === "HEAD") {
     serveStatic(req, pathname, res);
     return;
   }

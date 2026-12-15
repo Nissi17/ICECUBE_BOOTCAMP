@@ -114,6 +114,7 @@
     studentSearchSec: "",
     studentSearchPanelOpen: false,
     studentPasswordPanelOpen: false,
+    studentCreatePanelOpen: false,
     facultySearchQuery: "",
     facultySearchDept: "",
     facultySearchSubject: "",
@@ -123,6 +124,7 @@
     deptInfoCreateOpen: false,
     deptInfoExpandedFacIds: new Set(),
     adminInfoCreateOpen: false,
+    emailSmtpSettingsOpen: false,
     extractorPreviewRows: [],
     adminEmailSelectedIds: new Set(),
     adminEmailFilter: "",
@@ -391,6 +393,8 @@
   const admCreateSessionCard = document.getElementById("adm-create-session-card");
 
   const admClassForm = document.getElementById("adm-class-form");
+  const admClsSubjectSelect = document.getElementById("adm-cls-subject-select");
+  const admClsSubjectOptions = document.getElementById("adm-cls-subject-options");
   const admClsName = document.getElementById("adm-cls-name");
   const admClsFaculty = document.getElementById("adm-cls-faculty");
   const admClsRoom = document.getElementById("adm-cls-room");
@@ -426,6 +430,18 @@
   const btnAdmOpenStuPassword = document.getElementById("btn-adm-open-stu-password");
   const btnAdmCloseStuPassword = document.getElementById("btn-adm-close-stu-password");
   const admChangeStuPassCard = document.getElementById("adm-change-stu-pass-card");
+  const btnAdmOpenStuCreate = document.getElementById("btn-adm-open-stu-create");
+  const btnAdmCloseStuCreate = document.getElementById("btn-adm-close-stu-create");
+  const admCreateStuCard = document.getElementById("adm-create-stu-card");
+  const admCreateStuForm = document.getElementById("adm-create-stu-form");
+  const admCreateStuDept = document.getElementById("adm-create-stu-dept");
+  const admCreateStuSec = document.getElementById("adm-create-stu-sec");
+  const admCreateStuRoll = document.getElementById("adm-create-stu-roll");
+  const admCreateStuName = document.getElementById("adm-create-stu-name");
+  const admCreateStuUser = document.getElementById("adm-create-stu-user");
+  const admCreateStuPass = document.getElementById("adm-create-stu-pass");
+  const admCreateStuYear = document.getElementById("adm-create-stu-year");
+  const admCreateStuSemester = document.getElementById("adm-create-stu-semester");
   const admStuSearchDept = document.getElementById("adm-stu-search-dept");
   const admStuSearchYear = document.getElementById("adm-stu-search-year");
   const admStuSearchSemester = document.getElementById("adm-stu-search-semester");
@@ -454,13 +470,6 @@
   const admSecActiveSemester = document.getElementById("adm-sec-active-semester");
   const btnAdmStuFilterSection = document.getElementById("btn-adm-stu-filter-section");
   const btnAdmStuFilterAll = document.getElementById("btn-adm-stu-filter-all");
-  const admSecStudentForm = document.getElementById("adm-sec-student-form");
-  const admSecStuRoll = document.getElementById("adm-sec-stu-roll");
-  const admSecStuName = document.getElementById("adm-sec-stu-name");
-  const admSecStuUser = document.getElementById("adm-sec-stu-user");
-  const admSecStuPass = document.getElementById("adm-sec-stu-pass");
-  const admSecStuYear = document.getElementById("adm-sec-stu-year");
-  const admSecStuSemester = document.getElementById("adm-sec-stu-semester");
 
   const admAssignForm = document.getElementById("adm-assign-form");
   const admNewName = document.getElementById("adm-new-name");
@@ -484,6 +493,11 @@
   const admChgStuSelect = document.getElementById("adm-chg-stu-select");
   const admChgStuPass = document.getElementById("adm-chg-stu-pass");
   const btnAdmViewEmail = document.getElementById("btn-adm-view-email");
+  const admEmailQuickBar = document.getElementById("adm-email-quick-bar");
+  const admEmailMainGrid = document.getElementById("adm-email-main-grid");
+  const btnAdmOpenSmtpSettings = document.getElementById("btn-adm-open-smtp-settings");
+  const btnAdmCloseSmtpSettings = document.getElementById("btn-adm-close-smtp-settings");
+  const admSmtpSettingsCard = document.getElementById("adm-smtp-settings-card");
   const admSmtpBadge = document.getElementById("adm-smtp-badge");
   const admSmtpForm = document.getElementById("adm-smtp-form");
   const admSmtpUser = document.getElementById("adm-smtp-user");
@@ -1322,6 +1336,11 @@
       const panel = document.getElementById(`adm-panel-${p}`);
       if (panel) panel.classList.toggle("hidden", p !== validTab);
     });
+    if (btnAdmViewEmail) btnAdmViewEmail.classList.toggle("active", validTab === "email");
+    if (validTab !== "email") {
+      state.emailSmtpSettingsOpen = false;
+      syncAdminEmailSmtpPanel();
+    }
     state.adminTab = validTab;
   }
 
@@ -1331,6 +1350,7 @@
     if (!isInfo || state.adminViewMode !== "info-students") {
       state.studentSearchPanelOpen = false;
       state.studentPasswordPanelOpen = false;
+      state.studentCreatePanelOpen = false;
       syncAdminStudentToolPanels();
     }
     if (!isInfo || state.adminViewMode !== "info-departments") {
@@ -1533,6 +1553,27 @@
     const sections = Array.isArray(d.sections) ? d.sections : [];
     const subjectsList = Array.isArray(d.subjects) ? d.subjects : [];
 
+    // Populate Subject selector & autocomplete in Create Session
+    if (admClsSubjectSelect) {
+      const prevSubVal = admClsSubjectSelect.value;
+      const subItems = subjectsList.map((sub) => {
+        const subVal = sub.code ? `${sub.code} ${sub.name}` : sub.name;
+        const subDisplay = sub.departmentName ? `${subVal} (${sub.departmentName})` : subVal;
+        return { val: subVal, label: subDisplay };
+      });
+      admClsSubjectSelect.innerHTML = `<option value="">-- Select Added Subject (or type below) --</option>` +
+        subItems.map((it) => `<option value="${esc(it.val)}">${esc(it.label)}</option>`).join("");
+      if (prevSubVal && subItems.some((it) => it.val === prevSubVal)) {
+        admClsSubjectSelect.value = prevSubVal;
+      }
+    }
+    if (admClsSubjectOptions) {
+      admClsSubjectOptions.innerHTML = subjectsList.map((sub) => {
+        const subVal = sub.code ? `${sub.code} ${sub.name}` : sub.name;
+        return `<option value="${esc(subVal)}"></option>`;
+      }).join("");
+    }
+
     // Populate Department dropdown on Add Faculty form (Faculty Info)
     const deptSelectOptionsHtml = departments.map((dep) =>
       `<option value="${esc(dep.id)}">${esc(dep.name)}${dep.code ? ` (${esc(dep.code)})` : ""}</option>`
@@ -1558,6 +1599,7 @@
       state.studentSearchSec = "";
       state.studentSearchPanelOpen = false;
       state.studentPasswordPanelOpen = false;
+      state.studentCreatePanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
       state.facultySearchSubject = "";
@@ -1715,6 +1757,7 @@
       state.studentSearchSec = "";
       state.studentSearchPanelOpen = false;
       state.studentPasswordPanelOpen = false;
+      state.studentCreatePanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
       state.facultySearchSubject = "";
@@ -1952,16 +1995,8 @@
     }
     if (admSecStudentsSub) {
       admSecStudentsSub.textContent = selectedSec
-        ? `Creating students will assign them to ${selectedDept.name} · ${selectedSec.name}. You can create, read, update, and delete student details below.`
-        : "Select a Department and Section above to organize students by section, or manage all students directly below.";
-    }
-    if (admSecStudentForm) {
-      const formTitle = admSecStudentForm.querySelector("strong");
-      if (formTitle) {
-        formTitle.textContent = selectedSec
-          ? `Create Student in ${selectedDept.name} · ${selectedSec.name}`
-          : "Create Student Account";
-      }
+        ? `Showing students in ${selectedDept.name} · ${selectedSec.name}. View, update, or delete student details below.`
+        : "View, update, or delete student details below, or use Create Student above.";
     }
     if (admSecSemesterForm) {
       admSecSemesterForm.classList.toggle("hidden", !selectedSec);
@@ -1974,8 +2009,8 @@
         }
       }
     }
-    if (admSecStuSemester) {
-      admSecStuSemester.placeholder = selectedSec?.semester ? `Default: ${selectedSec.semester}` : "e.g. 1 or 2";
+    if (admCreateStuSemester) {
+      admCreateStuSemester.placeholder = selectedSec?.semester ? `Default: ${selectedSec.semester}` : "e.g. 1 or 2";
     }
 
     const baseStudents = showSectionOnly
@@ -2023,6 +2058,7 @@
         btn.addEventListener("click", () => {
           const stuId = btn.dataset.admSearchChgPass;
           state.studentSearchPanelOpen = false;
+          state.studentCreatePanelOpen = false;
           state.studentPasswordPanelOpen = true;
           syncAdminStudentToolPanels();
           if (admChgStuSelect && stuId) admChgStuSelect.value = stuId;
@@ -2067,6 +2103,22 @@
           const extra = [sec.year, sec.semester].filter(Boolean).join(", ");
           return `<option value="${esc(sec.id)}"${sec.id === curSecId ? " selected" : ""}>${esc(extra ? `${sec.name} (${extra})` : sec.name)}</option>`;
         }).join("");
+
+    if (admCreateStuDept) {
+      const prevCreateDept = admCreateStuDept.value;
+      const chosenDept = prevCreateDept && departments.some((dep) => dep.id === prevCreateDept)
+        ? prevCreateDept
+        : (state.selectedDeptId && departments.some((dep) => dep.id === state.selectedDeptId) ? state.selectedDeptId : "");
+      admCreateStuDept.innerHTML = buildDeptOptions(chosenDept);
+    }
+    if (admCreateStuSec) {
+      const curCreateDept = admCreateStuDept ? admCreateStuDept.value : "";
+      const prevCreateSec = admCreateStuSec.value;
+      const chosenSec = prevCreateSec && sections.some((sec) => sec.id === prevCreateSec && (!curCreateDept || sec.departmentId === curCreateDept))
+        ? prevCreateSec
+        : (state.selectedSectionId && sections.some((sec) => sec.id === state.selectedSectionId && (!curCreateDept || sec.departmentId === curCreateDept)) ? state.selectedSectionId : "");
+      admCreateStuSec.innerHTML = buildSecOptions(curCreateDept, chosenSec);
+    }
 
     admStudentsList.innerHTML = displayedStudents.length ? displayedStudents.map((s) => {
       const creatorRole = s.createdByRole || "Admin";
@@ -2705,7 +2757,7 @@
   }
 
   function syncAdminStudentToolPanels() {
-    const toolOpen = Boolean(state.studentSearchPanelOpen || state.studentPasswordPanelOpen);
+    const toolOpen = Boolean(state.studentSearchPanelOpen || state.studentPasswordPanelOpen || state.studentCreatePanelOpen);
     if (admStuMainWorkspace) {
       admStuMainWorkspace.classList.toggle("hidden", toolOpen);
     }
@@ -2715,6 +2767,9 @@
     if (admChangeStuPassCard) {
       admChangeStuPassCard.classList.toggle("hidden", !state.studentPasswordPanelOpen);
     }
+    if (admCreateStuCard) {
+      admCreateStuCard.classList.toggle("hidden", !state.studentCreatePanelOpen);
+    }
     if (btnAdmOpenStuSearch) {
       btnAdmOpenStuSearch.classList.toggle("active", Boolean(state.studentSearchPanelOpen));
       btnAdmOpenStuSearch.setAttribute("aria-expanded", String(Boolean(state.studentSearchPanelOpen)));
@@ -2722,6 +2777,10 @@
     if (btnAdmOpenStuPassword) {
       btnAdmOpenStuPassword.classList.toggle("active", Boolean(state.studentPasswordPanelOpen));
       btnAdmOpenStuPassword.setAttribute("aria-expanded", String(Boolean(state.studentPasswordPanelOpen)));
+    }
+    if (btnAdmOpenStuCreate) {
+      btnAdmOpenStuCreate.classList.toggle("active", Boolean(state.studentCreatePanelOpen));
+      btnAdmOpenStuCreate.setAttribute("aria-expanded", String(Boolean(state.studentCreatePanelOpen)));
     }
   }
 
@@ -2782,7 +2841,25 @@
     });
   }
 
+  function syncAdminEmailSmtpPanel() {
+    const open = Boolean(state.emailSmtpSettingsOpen);
+    if (admEmailQuickBar) {
+      admEmailQuickBar.classList.toggle("hidden", open);
+    }
+    if (admEmailMainGrid) {
+      admEmailMainGrid.classList.toggle("hidden", open);
+    }
+    if (admSmtpSettingsCard) {
+      admSmtpSettingsCard.classList.toggle("hidden", !open);
+    }
+    if (btnAdmOpenSmtpSettings) {
+      btnAdmOpenSmtpSettings.classList.toggle("active", open);
+      btnAdmOpenSmtpSettings.setAttribute("aria-expanded", String(open));
+    }
+  }
+
   function renderAdminEmailSection() {
+    syncAdminEmailSmtpPanel();
     const d = state.adminData;
     if (!d) return;
     const emailData = d.emailData || { smtpConfig: null, sent: [] };
@@ -2990,6 +3067,8 @@
     if (admDeptInfoCodeInput) admDeptInfoCodeInput.value = "";
     state.studentSearchPanelOpen = false;
     state.studentPasswordPanelOpen = false;
+    state.studentCreatePanelOpen = false;
+    state.emailSmtpSettingsOpen = false;
     if (state.adminEmailSelectedIds) state.adminEmailSelectedIds.clear();
     state.adminEmailFilter = "";
     if (reviewComment) {
@@ -3500,6 +3579,8 @@
 
   if (btnAdmViewEmail) {
     btnAdmViewEmail.addEventListener("click", () => {
+      state.emailSmtpSettingsOpen = false;
+      syncAdminEmailSmtpPanel();
       setAdminViewMode("main");
       setActiveAdminTab("email");
       loadAdminEmailData();
@@ -3520,6 +3601,8 @@
   async function openAdminInfoDashboard(mode) {
     state.studentSearchPanelOpen = false;
     state.studentPasswordPanelOpen = false;
+    state.studentCreatePanelOpen = false;
+    state.emailSmtpSettingsOpen = false;
     state.deptInfoCreateOpen = false;
     if (state.deptInfoExpandedFacIds) state.deptInfoExpandedFacIds.clear();
     state.adminInfoCreateOpen = false;
@@ -3809,6 +3892,7 @@
       state.studentSearchSec = "";
       state.studentSearchPanelOpen = false;
       state.studentPasswordPanelOpen = false;
+      state.studentCreatePanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
       state.facultySearchSubject = "";
@@ -3869,6 +3953,7 @@
       state.studentSearchSec = "";
       state.studentSearchPanelOpen = false;
       state.studentPasswordPanelOpen = false;
+      state.studentCreatePanelOpen = false;
       state.facultySearchQuery = "";
       state.facultySearchDept = "";
       state.facultySearchSubject = "";
@@ -4251,6 +4336,14 @@
   });
 
   // Admin Dashboard Forms
+  if (admClsSubjectSelect) {
+    admClsSubjectSelect.addEventListener("change", () => {
+      if (admClsSubjectSelect.value && admClsName) {
+        admClsName.value = admClsSubjectSelect.value;
+      }
+    });
+  }
+
   admClassForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -4259,6 +4352,7 @@
         facultyId: admClsFaculty.value,
         roomCode: admClsRoom.value.trim()
       });
+      if (admClsSubjectSelect) admClsSubjectSelect.value = "";
       admClsName.value = "";
       admClsRoom.value = "";
       state.adminData = res.dashboard;
@@ -4465,7 +4559,10 @@
   if (btnAdmOpenStuSearch) {
     btnAdmOpenStuSearch.addEventListener("click", () => {
       state.studentSearchPanelOpen = !state.studentSearchPanelOpen;
-      if (state.studentSearchPanelOpen) state.studentPasswordPanelOpen = false;
+      if (state.studentSearchPanelOpen) {
+        state.studentPasswordPanelOpen = false;
+        state.studentCreatePanelOpen = false;
+      }
       syncAdminStudentToolPanels();
       if (state.studentSearchPanelOpen && admStuSearch) {
         admStuSearch.focus();
@@ -4483,7 +4580,10 @@
   if (btnAdmOpenStuPassword) {
     btnAdmOpenStuPassword.addEventListener("click", () => {
       state.studentPasswordPanelOpen = !state.studentPasswordPanelOpen;
-      if (state.studentPasswordPanelOpen) state.studentSearchPanelOpen = false;
+      if (state.studentPasswordPanelOpen) {
+        state.studentSearchPanelOpen = false;
+        state.studentCreatePanelOpen = false;
+      }
       syncAdminStudentToolPanels();
       if (state.studentPasswordPanelOpen && admChgStuSelect) {
         admChgStuSelect.focus();
@@ -4495,6 +4595,41 @@
     btnAdmCloseStuPassword.addEventListener("click", () => {
       state.studentPasswordPanelOpen = false;
       syncAdminStudentToolPanels();
+    });
+  }
+
+  if (btnAdmOpenStuCreate) {
+    btnAdmOpenStuCreate.addEventListener("click", () => {
+      state.studentCreatePanelOpen = !state.studentCreatePanelOpen;
+      if (state.studentCreatePanelOpen) {
+        state.studentSearchPanelOpen = false;
+        state.studentPasswordPanelOpen = false;
+      }
+      syncAdminStudentToolPanels();
+      if (state.studentCreatePanelOpen && admCreateStuRoll) {
+        admCreateStuRoll.focus();
+      }
+    });
+  }
+
+  if (btnAdmCloseStuCreate) {
+    btnAdmCloseStuCreate.addEventListener("click", () => {
+      state.studentCreatePanelOpen = false;
+      syncAdminStudentToolPanels();
+    });
+  }
+
+  if (admCreateStuDept) {
+    admCreateStuDept.addEventListener("change", () => {
+      if (!admCreateStuSec) return;
+      const deptId = admCreateStuDept.value || "";
+      const secs = (Array.isArray(state.adminData?.sections) ? state.adminData.sections : [])
+        .filter((sec) => !deptId || sec.departmentId === deptId);
+      admCreateStuSec.innerHTML = `<option value="">-- No Section --</option>` +
+        secs.map((sec) => {
+          const extra = [sec.year, sec.semester].filter(Boolean).join(", ");
+          return `<option value="${esc(sec.id)}">${esc(extra ? `${sec.name} (${extra})` : sec.name)}</option>`;
+        }).join("");
     });
   }
 
@@ -4623,29 +4758,30 @@
     });
   }
 
-  if (admSecStudentForm) {
-    admSecStudentForm.addEventListener("submit", async (e) => {
+  if (admCreateStuForm) {
+    admCreateStuForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
         const res = await apiPost("/api/admin/students", {
-          rollNo: admSecStuRoll ? admSecStuRoll.value.trim() : "",
-          name: admSecStuName ? admSecStuName.value.trim() : "",
-          username: admSecStuUser ? admSecStuUser.value.trim() : "",
-          password: admSecStuPass ? admSecStuPass.value : "",
-          year: admSecStuYear ? admSecStuYear.value.trim() : "",
-          semester: admSecStuSemester ? admSecStuSemester.value.trim() : "",
-          departmentId: state.selectedDeptId || "",
-          sectionId: state.selectedSectionId || ""
+          rollNo: admCreateStuRoll ? admCreateStuRoll.value.trim() : "",
+          name: admCreateStuName ? admCreateStuName.value.trim() : "",
+          username: admCreateStuUser ? admCreateStuUser.value.trim() : "",
+          password: admCreateStuPass ? admCreateStuPass.value : "",
+          year: admCreateStuYear ? admCreateStuYear.value.trim() : "",
+          semester: admCreateStuSemester ? admCreateStuSemester.value.trim() : "",
+          departmentId: admCreateStuDept ? admCreateStuDept.value : "",
+          sectionId: admCreateStuSec ? admCreateStuSec.value : ""
         });
-        if (admSecStuRoll) admSecStuRoll.value = "";
-        if (admSecStuName) admSecStuName.value = "";
-        if (admSecStuUser) admSecStuUser.value = "";
-        if (admSecStuPass) admSecStuPass.value = "";
-        if (admSecStuYear) admSecStuYear.value = "";
-        if (admSecStuSemester) admSecStuSemester.value = "";
+        if (admCreateStuRoll) admCreateStuRoll.value = "";
+        if (admCreateStuName) admCreateStuName.value = "";
+        if (admCreateStuUser) admCreateStuUser.value = "";
+        if (admCreateStuPass) admCreateStuPass.value = "";
+        if (admCreateStuYear) admCreateStuYear.value = "";
+        if (admCreateStuSemester) admCreateStuSemester.value = "";
         state.adminData = res.dashboard;
         renderAdminDashboard();
         showToast(`Student ${res.student.rollNo} created`);
+        if (admCreateStuRoll) admCreateStuRoll.focus();
       } catch (err) {
         showToast(err.message);
       }
@@ -5087,6 +5223,24 @@
     });
   }
 
+  if (btnAdmOpenSmtpSettings) {
+    btnAdmOpenSmtpSettings.addEventListener("click", () => {
+      state.emailSmtpSettingsOpen = !state.emailSmtpSettingsOpen;
+      syncAdminEmailSmtpPanel();
+      if (state.emailSmtpSettingsOpen) {
+        if (admSmtpUser && !admSmtpUser.value.trim()) admSmtpUser.focus();
+        else if (admSmtpPass) admSmtpPass.focus();
+      }
+    });
+  }
+
+  if (btnAdmCloseSmtpSettings) {
+    btnAdmCloseSmtpSettings.addEventListener("click", () => {
+      state.emailSmtpSettingsOpen = false;
+      syncAdminEmailSmtpPanel();
+    });
+  }
+
   if (admSmtpForm) {
     admSmtpForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -5098,9 +5252,12 @@
           smtpPort: admSmtpPort ? Number(admSmtpPort.value || 587) : 587
         });
         if (admSmtpPass) admSmtpPass.value = "";
+        state.emailSmtpSettingsOpen = false;
         if (state.adminData) {
           state.adminData.emailData = { smtpConfig: res.smtpConfig, sent: res.sent || [] };
           renderAdminEmailSection();
+        } else {
+          syncAdminEmailSmtpPanel();
         }
         showToast("Sender Gmail / SMTP settings saved");
       } catch (err) {

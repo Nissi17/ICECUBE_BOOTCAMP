@@ -705,7 +705,6 @@
             <button type="button" class="admin-tab active" data-adm-tab="classes"
               id="tab-adm-sessions">Sessions</button>
             <button type="button" class="admin-tab" data-adm-tab="admins" id="tab-adm-admins">Admins</button>
-            <button type="button" class="admin-tab" data-adm-tab="email" id="tab-adm-email">✉ Send Email</button>
           </div>
         </section>
 
@@ -743,7 +742,11 @@
             <form id="adm-class-form" class="auth-form">
               <label class="field">
                 <span>Session / Subject Name</span>
-                <input type="text" id="adm-cls-name" maxlength="70" placeholder="e.g. CSD-301 Algorithms" required />
+                <select id="adm-cls-subject-select" style="margin-bottom: 6px;">
+                  <option value="">-- Select Added Subject (or type below) --</option>
+                </select>
+                <input type="text" id="adm-cls-name" list="adm-cls-subject-options" maxlength="70" placeholder="e.g. CSD-301 Algorithms" required />
+                <datalist id="adm-cls-subject-options"></datalist>
               </label>
               <label class="field">
                 <span>Assign Faculty</span>
@@ -799,49 +802,60 @@
 
         <!-- Tab 4: Send Real Email to Students' Gmail Inboxes -->
         <section class="hidden" id="adm-panel-email">
-          <div class="admin-grid">
-            <div style="display:flex; flex-direction:column; gap:16px;">
-              <div class="surface-card">
-                <div class="col-head" style="flex-wrap:wrap; gap:8px;">
-                  <h2>Sender Gmail Settings</h2>
-                  <span class="count-pill count-peach" id="adm-smtp-badge">App Password Needed</span>
-                </div>
-                <p class="muted" style="margin: 0 0 10px; font-size: 0.84rem;">
-                  Send directly from your own Gmail account to students' real Gmail inboxes. Enable 2-Step Verification
-                  in Google Account and create a 16-character App Password.
-                </p>
-                <form id="adm-smtp-form" class="auth-form" autocomplete="off">
-                  <div class="two-fields">
-                    <label class="field" style="margin:0;">
-                      <span>Your Sender Gmail / Email</span>
-                      <input type="email" id="adm-smtp-user" maxlength="100" placeholder="yourname@gmail.com"
-                        autocomplete="off" required />
-                    </label>
-                    <label class="field" style="margin:0;">
-                      <span>Gmail App Password</span>
-                      <input type="password" id="adm-smtp-pass" minlength="4" maxlength="128"
-                        placeholder="16-char Google App Password" autocomplete="new-password" required />
-                    </label>
-                  </div>
-                  <div class="two-fields">
-                    <label class="field" style="margin:0;">
-                      <span>SMTP Host</span>
-                      <input type="text" id="adm-smtp-host" maxlength="120" value="smtp.gmail.com"
-                        placeholder="smtp.gmail.com" autocomplete="off" />
-                    </label>
-                    <label class="field" style="margin:0;">
-                      <span>SMTP Port</span>
-                      <input type="number" id="adm-smtp-port" min="1" max="65535" value="587" />
-                    </label>
-                  </div>
-                  <div class="fac-actions" style="flex-wrap:wrap;">
-                    <button type="submit" class="btn btn-mint btn-sm">Save Sender Email Settings</button>
-                    <button type="button" class="btn btn-soft btn-sm hidden" id="btn-adm-smtp-clear">Clear Saved
-                      Password</button>
-                  </div>
-                </form>
-              </div>
+          <div class="surface-card" id="adm-email-quick-bar"
+            style="margin-bottom:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="btn btn-soft btn-sm" id="btn-adm-open-smtp-settings"
+                aria-expanded="false">Sender Gmail Settings</button>
+              <span class="count-pill count-peach" id="adm-smtp-badge">App Password Needed</span>
+            </div>
+            <span class="muted" style="font-size:0.84rem;">Configure your Gmail &amp; App Password before sending</span>
+          </div>
 
+          <div class="surface-card hidden" id="adm-smtp-settings-card">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+              <button type="button" class="btn btn-soft btn-sm" id="btn-adm-close-smtp-settings"
+                aria-label="Back to Email Students" title="Back to Email Students">←</button>
+              <h2 style="margin:0;">Sender Gmail Settings</h2>
+            </div>
+            <p class="muted" style="margin: 0 0 10px; font-size: 0.84rem;">
+              Send directly from your own Gmail account to students' real Gmail inboxes. Enable 2-Step Verification
+              in Google Account and create a 16-character App Password.
+            </p>
+            <form id="adm-smtp-form" class="auth-form" autocomplete="off">
+              <div class="two-fields">
+                <label class="field" style="margin:0;">
+                  <span>Your Sender Gmail / Email</span>
+                  <input type="email" id="adm-smtp-user" maxlength="100" placeholder="yourname@gmail.com"
+                    autocomplete="off" required />
+                </label>
+                <label class="field" style="margin:0;">
+                  <span>Gmail App Password</span>
+                  <input type="password" id="adm-smtp-pass" minlength="4" maxlength="128"
+                    placeholder="16-char Google App Password" autocomplete="new-password" required />
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field" style="margin:0;">
+                  <span>SMTP Host</span>
+                  <input type="text" id="adm-smtp-host" maxlength="120" value="smtp.gmail.com"
+                    placeholder="smtp.gmail.com" autocomplete="off" />
+                </label>
+                <label class="field" style="margin:0;">
+                  <span>SMTP Port</span>
+                  <input type="number" id="adm-smtp-port" min="1" max="65535" value="587" />
+                </label>
+              </div>
+              <div class="fac-actions" style="flex-wrap:wrap;">
+                <button type="submit" class="btn btn-mint btn-sm">Save Sender Email Settings</button>
+                <button type="button" class="btn btn-soft btn-sm hidden" id="btn-adm-smtp-clear">Clear Saved
+                  Password</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="admin-grid" id="adm-email-main-grid">
+            <div style="display:flex; flex-direction:column; gap:16px;">
               <div class="surface-card">
                 <div class="col-head">
                   <h2>✉ Send Email to Students</h2>
@@ -957,7 +971,7 @@
         </div>
 
         <div id="adm-info-students-section" style="display:flex; flex-direction:column; gap:16px;">
-          <!-- Quick Action Buttons: Search Students & Change Password -->
+          <!-- Quick Action Buttons: Search Students, Change Password & Create Student -->
           <div class="surface-card" id="adm-stu-quick-actions"
             style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
             <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
@@ -965,9 +979,10 @@
                 aria-expanded="false">Search Students</button>
               <button type="button" class="btn btn-mint btn-sm" id="btn-adm-open-stu-password"
                 aria-expanded="false">Change Password</button>
+              <button type="button" class="btn btn-lav btn-sm" id="btn-adm-open-stu-create"
+                aria-expanded="false">Create Student</button>
             </div>
-            <span class="muted" style="font-size:0.84rem;">Click Search Students or Change Password to open that
-              section</span>
+            <span class="muted" style="font-size:0.84rem;">Click Search Students, Change Password, or Create Student to open that section</span>
           </div>
 
           <!-- Dedicated Search Students Section (opened on click) -->
@@ -1048,6 +1063,71 @@
                   placeholder="Enter new password" autocomplete="new-password" required />
               </label>
               <button type="submit" class="btn btn-mint">Change Password</button>
+            </form>
+          </div>
+
+          <!-- Dedicated Create Student Section (opened on click) -->
+          <div class="surface-card hidden" id="adm-create-stu-card">
+            <div class="col-head" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+              <div>
+                <h2>Create Student Account</h2>
+                <span class="muted">Assign roll number, credentials, and optional department/section</span>
+              </div>
+              <button type="button" class="btn btn-soft btn-sm" id="btn-adm-close-stu-create">← Back to Student
+                Info</button>
+            </div>
+            <form id="adm-create-stu-form" class="auth-form" autocomplete="off">
+              <div class="two-fields">
+                <label class="field">
+                  <span>Department (optional)</span>
+                  <select id="adm-create-stu-dept">
+                    <option value="">-- No Department --</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Section (optional)</span>
+                  <select id="adm-create-stu-sec">
+                    <option value="">-- No Section --</option>
+                  </select>
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Roll Number</span>
+                  <input type="text" id="adm-create-stu-roll" class="mono" minlength="2" maxlength="20"
+                    pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" required />
+                </label>
+                <label class="field">
+                  <span>Student Name</span>
+                  <input type="text" id="adm-create-stu-name" minlength="2" maxlength="60" placeholder="e.g. Ananya"
+                    required />
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Username or Email</span>
+                  <input type="text" id="adm-create-stu-user" minlength="3" maxlength="64"
+                    placeholder="e.g. 23csd041@gmail.com" autocomplete="off" required />
+                </label>
+                <label class="field">
+                  <span>Password (8+ chars, letter + number/symbol)</span>
+                  <input type="password" id="adm-create-stu-pass" minlength="8" maxlength="128"
+                    placeholder="Assign password" autocomplete="new-password" required />
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field">
+                  <span>Year (optional)</span>
+                  <input type="text" id="adm-create-stu-year" maxlength="30" list="spot-year-options"
+                    placeholder="e.g. 2nd Year" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Semester (1 or 2, opt)</span>
+                  <input type="text" id="adm-create-stu-semester" maxlength="20" list="spot-semester-options"
+                    placeholder="e.g. 1 or 2" autocomplete="off" />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-lav btn-full">Create Student</button>
             </form>
           </div>
 
@@ -1141,48 +1221,6 @@
                     placeholder="Enter 1 or 2 (or leave blank to clear)" autocomplete="off" />
                 </label>
                 <button type="submit" class="btn btn-lav btn-sm">Update Semester for Students</button>
-              </form>
-
-              <form id="adm-sec-student-form" class="auth-form" autocomplete="off"
-                style="margin-bottom: 14px; padding: 12px; border: 1px solid rgba(15,23,42,0.08); border-radius: 12px;">
-                <strong style="font-size: 0.92rem;">Create Student in Selected Section</strong>
-                <div class="two-fields">
-                  <label class="field">
-                    <span>Roll Number</span>
-                    <input type="text" id="adm-sec-stu-roll" class="mono" minlength="2" maxlength="20"
-                      pattern="[A-Za-z0-9][A-Za-z0-9\-\/]{0,18}[A-Za-z0-9]" placeholder="e.g. 23CSD041" required />
-                  </label>
-                  <label class="field">
-                    <span>Student Name</span>
-                    <input type="text" id="adm-sec-stu-name" minlength="2" maxlength="60" placeholder="e.g. Ananya"
-                      required />
-                  </label>
-                </div>
-                <div class="two-fields">
-                  <label class="field">
-                    <span>Username or Email</span>
-                    <input type="text" id="adm-sec-stu-user" minlength="3" maxlength="64"
-                      placeholder="e.g. 23csd041@college.edu" autocomplete="off" required />
-                  </label>
-                  <label class="field">
-                    <span>Password (8+ chars, letter + number/symbol)</span>
-                    <input type="password" id="adm-sec-stu-pass" minlength="8" maxlength="128"
-                      placeholder="Assign password" autocomplete="new-password" required />
-                  </label>
-                </div>
-                <div class="two-fields">
-                  <label class="field">
-                    <span>Year (optional)</span>
-                    <input type="text" id="adm-sec-stu-year" maxlength="30" list="spot-year-options"
-                      placeholder="e.g. 2nd Year" autocomplete="off" />
-                  </label>
-                  <label class="field">
-                    <span>Semester (1 or 2, opt)</span>
-                    <input type="text" id="adm-sec-stu-semester" maxlength="20" list="spot-semester-options"
-                      placeholder="e.g. 1 or 2" autocomplete="off" />
-                  </label>
-                </div>
-                <button type="submit" class="btn btn-doubt btn-full">Create Student</button>
               </form>
 
               <div class="review-tag-summary" id="adm-students-summary" style="margin-bottom: 12px;"></div>
@@ -1624,6 +1662,9 @@
         </div>
         <div class="url-box mono" id="qr-url-text">Loading...</div>
       </div>
+      <p class="muted" style="margin: 10px 0 0; font-size: 0.8rem;">
+        If your phone says this site is unreachable on the same Wi-Fi: allow TCP port 3000 in Windows Firewall, or connect both devices via a Mobile Hotspot and reopen QR.
+      </p>
     </div>
   </div>
 
