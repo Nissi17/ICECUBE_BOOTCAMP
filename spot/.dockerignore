@@ -1,0 +1,13 @@
+node_modules/
+data/
+.env
+.env.*
+!.env.example
+SmartDataExtractor/.env
+SmartDataExtractor/database.db
+SmartDataExtractor/uploads/
+SmartDataExtractor/outputs/
+coverage/
+.git/
+.DS_Store
+Thumbs.db
