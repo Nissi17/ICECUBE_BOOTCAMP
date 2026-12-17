@@ -2147,6 +2147,67 @@ function resolveAdminSmtpConfig(adminId = "", overrides = null) {
   };
 }
 
+function runPythonJsonScript(scriptPath, payload, timeoutMs = 30000) {
+  const candidates = [];
+  if (process.env.PYTHON_BIN) candidates.push(process.env.PYTHON_BIN);
+  for (const bin of ["python", "python3"]) {
+    if (!candidates.includes(bin)) candidates.push(bin);
+  }
+  const inputJson = JSON.stringify(payload);
+
+  const attempt = (idx) => new Promise((resolve, reject) => {
+    const bin = candidates[idx];
+    let proc;
+    try {
+      proc = spawn(bin, [scriptPath], {
+        cwd: __dirname,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } catch (err) {
+      if (err && err.code === "ENOENT" && idx + 1 < candidates.length) {
+        attempt(idx + 1).then(resolve, reject);
+        return;
+      }
+      reject(err || new Error("Failed to launch Python process."));
+      return;
+    }
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { proc.kill(); } catch (_) {}
+      reject(new Error("Process timed out."));
+    }, timeoutMs);
+
+    proc.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+    proc.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      if (err && err.code === "ENOENT" && idx + 1 < candidates.length) {
+        attempt(idx + 1).then(resolve, reject);
+        return;
+      }
+      reject(err || new Error("Process failed to start."));
+    });
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      resolve({ stdout, stderr, code });
+    });
+    proc.stdin.write(inputJson);
+    proc.stdin.end();
+  });
+
+  return attempt(0);
+}
+
 async function sendSmtpEmail({ smtp, recipients = [], subject = "", body = "", replyTo = "" }) {
   const emailTargets = Array.from(new Set(
     (Array.isArray(recipients) ? recipients : []).map((r) => String(r || "").trim()).filter((r) => r.includes("@"))
@@ -2167,50 +2228,31 @@ async function sendSmtpEmail({ smtp, recipients = [], subject = "", body = "", r
   if (!fs.existsSync(mailScript)) {
     return { configured: false, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Email sender script missing." };
   }
-  const pythonBin = process.env.PYTHON_BIN || "python";
-  return new Promise((resolve) => {
+  return runPythonJsonScript(mailScript, {
+    smtpHost: smtp.host,
+    smtpPort: smtp.port,
+    smtpUser: smtp.senderEmail,
+    smtpPass: smtp.pass,
+    smtpTls: smtp.tls ? "1" : "0",
+    fromEmail: smtp.senderEmail,
+    fromName: smtp.fromName,
+    recipients: emailTargets,
+    subject,
+    body,
+    replyTo: replyTo || smtp.senderEmail
+  }, 25000).then(({ stdout }) => {
     try {
-      const proc = spawn(pythonBin, [mailScript], {
-        cwd: __dirname,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
-        stdio: ["pipe", "pipe", "pipe"]
-      });
-      let stdout = "";
-      const timer = setTimeout(() => {
-        try { proc.kill(); } catch (_) {}
-        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "SMTP connection timed out." });
-      }, 25000);
-      proc.stdout.on("data", (c) => { stdout += c.toString("utf8"); });
-      proc.on("error", () => {
-        clearTimeout(timer);
-        resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Failed to launch email sender." });
-      });
-      proc.on("close", () => {
-        clearTimeout(timer);
-        try {
-          resolve(JSON.parse(stdout.trim()));
-        } catch (_) {
-          resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Unexpected email sender response." });
-        }
-      });
-      proc.stdin.write(JSON.stringify({
-        smtpHost: smtp.host,
-        smtpPort: smtp.port,
-        smtpUser: smtp.senderEmail,
-        smtpPass: smtp.pass,
-        smtpTls: smtp.tls ? "1" : "0",
-        fromEmail: smtp.senderEmail,
-        fromName: smtp.fromName,
-        recipients: emailTargets,
-        subject,
-        body,
-        replyTo: replyTo || smtp.senderEmail
-      }));
-      proc.stdin.end();
+      return JSON.parse(stdout.trim());
     } catch (_) {
-      resolve({ configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Email dispatch failed." });
+      return { configured: true, attempted: emailTargets.length, sent: 0, failed: emailTargets.length, error: "Unexpected email sender response." };
     }
-  });
+  }).catch((err) => ({
+    configured: true,
+    attempted: emailTargets.length,
+    sent: 0,
+    failed: emailTargets.length,
+    error: err && /timed out/i.test(err.message) ? "SMTP connection timed out." : "Failed to launch email sender."
+  }));
 }
 
 function buildAdminEmailPayload(adminId = "") {
@@ -4042,44 +4084,20 @@ const server = http.createServer(async (req, res) => {
       };
 
       const cliScript = path.join(__dirname, "SmartDataExtractor", "backend", "cli_extract.py");
-      const pythonBin = process.env.PYTHON_BIN || "python";
       let cliOut;
       try {
-        cliOut = await new Promise((resolve, reject) => {
-          const proc = spawn(pythonBin, [cliScript], {
-            cwd: __dirname,
-            env: { ...process.env, PYTHONIOENCODING: "utf-8" },
-            stdio: ["pipe", "pipe", "pipe"]
-          });
-          let stdout = "";
-          let stderr = "";
-          const timer = setTimeout(() => {
-            try { proc.kill(); } catch (_) {}
-            reject(new Error("Extraction timed out."));
-          }, 45000);
-          proc.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
-          proc.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
-          proc.on("error", () => {
-            clearTimeout(timer);
-            reject(new Error("Extractor process failed to start."));
-          });
-          proc.on("close", (code) => {
-            clearTimeout(timer);
-            try {
-              const parsed = JSON.parse(stdout.trim());
-              if (!parsed.ok && code !== 0) {
-                reject(new Error(parsed.error || "Extraction failed."));
-              } else {
-                resolve(parsed);
-              }
-            } catch (_) {
-              if (stderr.trim()) console.error("[Extractor stderr]", stderr.trim().slice(0, 300));
-              reject(new Error("Could not extract structured data from the provided input."));
-            }
-          });
-          proc.stdin.write(JSON.stringify(cliPayload));
-          proc.stdin.end();
-        });
+        const { stdout, stderr, code } = await runPythonJsonScript(cliScript, cliPayload, 45000);
+        let parsed;
+        try {
+          parsed = JSON.parse(stdout.trim());
+        } catch (_) {
+          if (stderr.trim()) console.error("[Extractor stderr]", stderr.trim().slice(0, 300));
+          throw new Error("Could not extract structured data from the provided input.");
+        }
+        if (!parsed.ok && code !== 0) {
+          throw new Error(parsed.error || "Extraction failed.");
+        }
+        cliOut = parsed;
       } finally {
         if (savedPath) {
           try { fs.unlinkSync(savedPath); } catch (_) {}

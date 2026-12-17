@@ -94,13 +94,14 @@ def map_tabular_records(raw_records: list[dict[str, Any]], target_type: str = "a
 
 
 def _gemini_extract_from_text(raw_text: str, target_type: str = "auto") -> list[dict[str, Any]] | None:
-    api_key = _get_gemini_key()
-    if not api_key or not raw_text.strip():
+    if not raw_text.strip():
         return None
     try:
-        from google import genai  # type: ignore
+        try:
+            from .image_extractor import call_gemini_json
+        except ImportError:
+            from image_extractor import call_gemini_json
 
-        client = genai.Client(api_key=api_key)
         prompt = (
             "Convert this unstructured or semi-structured college roster text into clean JSON records.\n"
             f"Target hint: {target_type}.\n"
@@ -109,13 +110,7 @@ def _gemini_extract_from_text(raw_text: str, target_type: str = "auto") -> list[
             "Use empty string \"\" for missing values. Preserve all people found.\n\n"
             f"TEXT:\n{raw_text[:12000]}"
         )
-        res = client.models.generate_content(
-            model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
-            contents=prompt,
-        )
-        body = (res.text or "").strip()
-        body = re.sub(r"^```(?:json)?\s*|\s*```$", "", body, flags=re.I | re.S).strip()
-        parsed = json.loads(body)
+        parsed, _ = call_gemini_json([{"text": prompt}])
         if isinstance(parsed, list):
             return [r for r in parsed if isinstance(r, dict)]
     except Exception:
