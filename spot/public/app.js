@@ -1052,16 +1052,33 @@
 
       if (studentReviewModal) {
         studentReviewModal.classList.remove("hidden");
+        state.reviewPopupPaused = false;
         let remaining = 6;
         if (reviewPopupTimerEl) reviewPopupTimerEl.textContent = `${remaining}s`;
         if (state.reviewPopupTimer) clearInterval(state.reviewPopupTimer);
         state.reviewPopupTimer = setInterval(() => {
+          if (state.reviewPopupPaused) return;
           remaining -= 1;
           if (reviewPopupTimerEl) reviewPopupTimerEl.textContent = `${Math.max(0, remaining)}s`;
           if (remaining <= 0) {
             closeReviewPopup(true);
           }
         }, 1000);
+        if (!studentReviewModal.dataset.pauseBound) {
+          studentReviewModal.dataset.pauseBound = "1";
+          const pauseCountdown = () => {
+            if (state.reviewPopupPaused) return;
+            state.reviewPopupPaused = true;
+            if (state.reviewPopupTimer) {
+              clearInterval(state.reviewPopupTimer);
+              state.reviewPopupTimer = null;
+            }
+            if (reviewPopupTimerEl) reviewPopupTimerEl.textContent = "Paused";
+          };
+          studentReviewModal.addEventListener("pointerdown", pauseCountdown);
+          studentReviewModal.addEventListener("focusin", pauseCountdown);
+          studentReviewModal.addEventListener("input", pauseCountdown);
+        }
       }
     }
 
@@ -1431,7 +1448,9 @@
   function setActiveAdminTab(tabName) {
     const validTab = ["classes", "admins", "email"].includes(tabName) ? tabName : "classes";
     document.querySelectorAll("[data-adm-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.admTab === validTab);
+      const isActive = b.dataset.admTab === validTab;
+      b.classList.toggle("active", isActive);
+      b.setAttribute("aria-selected", isActive ? "true" : "false");
     });
     ["classes", "admins", "email"].forEach((p) => {
       const panel = document.getElementById(`adm-panel-${p}`);
@@ -1479,7 +1498,9 @@
       admInfoTitle.textContent = titles[activeSection] || "Info Dashboard";
     }
     document.querySelectorAll("[data-adm-info-tab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.admInfoTab === activeSection);
+      const isActive = btn.dataset.admInfoTab === activeSection;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
     });
     if (admInfoStudentsSection) admInfoStudentsSection.classList.toggle("hidden", activeSection !== "students");
     if (admInfoFacultiesSection) admInfoFacultiesSection.classList.toggle("hidden", activeSection !== "faculties");
@@ -3703,8 +3724,12 @@
   // Mobile Tab Navigation
   document.querySelectorAll("[data-stu-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-stu-tab]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("[data-stu-tab]").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       const showDoubts = btn.dataset.stuTab === "doubts";
       stuComposePanel.classList.toggle("mobile-hide", showDoubts);
       studentFeedWrap.classList.toggle("mobile-hide", !showDoubts);
@@ -3713,8 +3738,12 @@
 
   document.querySelectorAll("[data-fac-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-fac-tab]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("[data-fac-tab]").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       const target = btn.dataset.facTab;
       facMistakesPanel.classList.toggle("mobile-hide", target !== "mistakes");
       facDoubtsPanel.classList.toggle("mobile-hide", target !== "doubts");
@@ -3813,6 +3842,8 @@
     // mode: 'login' | 'signup' | 'forgot'
     tabStudentLogin.classList.toggle("active", mode === "login");
     tabStudentSignup.classList.toggle("active", mode === "signup");
+    tabStudentLogin.setAttribute("aria-selected", mode === "login" ? "true" : "false");
+    tabStudentSignup.setAttribute("aria-selected", mode === "signup" ? "true" : "false");
     studentLoginForm.classList.toggle("hidden", mode !== "login");
     studentSignupForm.classList.toggle("hidden", mode !== "signup");
     if (studentForgotForm) studentForgotForm.classList.toggle("hidden", mode !== "forgot");
@@ -3872,6 +3903,8 @@
   tabAdminLogin.addEventListener("click", () => {
     tabAdminLogin.classList.add("active");
     tabAdminSignup.classList.remove("active");
+    tabAdminLogin.setAttribute("aria-selected", "true");
+    tabAdminSignup.setAttribute("aria-selected", "false");
     adminLoginForm.classList.remove("hidden");
     adminSignupForm.classList.add("hidden");
   });
@@ -3879,6 +3912,8 @@
   tabAdminSignup.addEventListener("click", () => {
     tabAdminSignup.classList.add("active");
     tabAdminLogin.classList.remove("active");
+    tabAdminSignup.setAttribute("aria-selected", "true");
+    tabAdminLogin.setAttribute("aria-selected", "false");
     adminSignupForm.classList.remove("hidden");
     adminLoginForm.classList.add("hidden");
   });
@@ -4457,10 +4492,36 @@
     if (state.soundOn) playAlertChime();
   });
 
+  let modalReturnFocus = null;
+  const qrLanNote = document.getElementById("qr-lan-note");
+
+  function closeQrModal() {
+    qrModal.classList.add("hidden");
+    if (modalReturnFocus && typeof modalReturnFocus.focus === "function") {
+      modalReturnFocus.focus();
+      modalReturnFocus = null;
+    }
+  }
+
+  function closeStudentsModal() {
+    studentsModal.classList.add("hidden");
+    if (modalReturnFocus && typeof modalReturnFocus.focus === "function") {
+      modalReturnFocus.focus();
+      modalReturnFocus = null;
+    }
+  }
+
   async function openQrModal() {
+    modalReturnFocus = document.activeElement;
     await refreshServerInfo(state.roomCode);
     qrContainer.innerHTML = window.SpotQR.generateQrSvg(state.primaryUrl, 210);
+    if (qrLanNote) {
+      const host = window.location.hostname || "";
+      const isLocalNetwork = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(host);
+      qrLanNote.classList.toggle("hidden", !isLocalNetwork);
+    }
     qrModal.classList.remove("hidden");
+    if (qrClose) qrClose.focus();
   }
 
   roomChip.addEventListener("click", openQrModal);
@@ -4504,18 +4565,31 @@
     }
   });
 
-  qrClose.addEventListener("click", () => qrModal.classList.add("hidden"));
+  qrClose.addEventListener("click", closeQrModal);
   qrModal.addEventListener("click", (e) => {
-    if (e.target === qrModal) qrModal.classList.add("hidden");
+    if (e.target === qrModal) closeQrModal();
   });
 
   btnFacStudents.addEventListener("click", () => {
+    modalReturnFocus = document.activeElement;
     renderStudentsModal();
     studentsModal.classList.remove("hidden");
+    if (studentsClose) studentsClose.focus();
   });
-  studentsClose.addEventListener("click", () => studentsModal.classList.add("hidden"));
+  studentsClose.addEventListener("click", closeStudentsModal);
   studentsModal.addEventListener("click", (e) => {
-    if (e.target === studentsModal) studentsModal.classList.add("hidden");
+    if (e.target === studentsModal) closeStudentsModal();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (qrModal && !qrModal.classList.contains("hidden")) {
+      closeQrModal();
+    } else if (studentsModal && !studentsModal.classList.contains("hidden")) {
+      closeStudentsModal();
+    } else if (studentReviewModal && !studentReviewModal.classList.contains("hidden")) {
+      closeReviewPopup(true);
+    }
   });
 
   // Admin Dashboard Forms

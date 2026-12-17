@@ -3,7 +3,9 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Spot — Live classroom board mistake alerts, private student doubts, AI quizzes, and campus directory management." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23533e85' stroke-width='2.2'%3E%3Crect x='3' y='4' width='18' height='12' rx='3' fill='%23f3effb'/%3E%3Cpath d='M8 20h8M12 16v4'/%3E%3Ccircle cx='17.5' cy='8.5' r='2' fill='%23216641' stroke='none'/%3E%3C/svg%3E" />
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
   <title>Spot — Classroom Board Alerts &amp; Doubts</title>
@@ -203,9 +205,9 @@
         <button type="button" class="back-link" id="student-back">← Back</button>
         <div class="auth-badge sky">Student Account</div>
 
-        <div class="auth-tabs" role="tablist">
-          <button type="button" class="auth-tab active" id="tab-student-login">Login</button>
-          <button type="button" class="auth-tab" id="tab-student-signup">Register</button>
+        <div class="auth-tabs" role="tablist" aria-label="Student authentication mode">
+          <button type="button" class="auth-tab active" id="tab-student-login" role="tab" aria-selected="true">Login</button>
+          <button type="button" class="auth-tab" id="tab-student-signup" role="tab" aria-selected="false">Register</button>
         </div>
 
         <form id="student-login-form" class="auth-form">
@@ -309,9 +311,9 @@
         <button type="button" class="back-link" id="admin-back">← Back</button>
         <div class="auth-badge mint">Admin Portal</div>
 
-        <div class="auth-tabs" role="tablist">
-          <button type="button" class="auth-tab active" id="tab-admin-login">Login</button>
-          <button type="button" class="auth-tab" id="tab-admin-signup">Admin Sign Up</button>
+        <div class="auth-tabs" role="tablist" aria-label="Admin authentication mode">
+          <button type="button" class="auth-tab active" id="tab-admin-login" role="tab" aria-selected="true">Login</button>
+          <button type="button" class="auth-tab" id="tab-admin-signup" role="tab" aria-selected="false">Admin Sign Up</button>
         </div>
 
         <form id="admin-login-form" class="auth-form">
@@ -371,7 +373,7 @@
             <option value="">Active sessions...</option>
           </select>
           <input type="text" id="stu-switch-room-input" class="mono" minlength="3" maxlength="6" placeholder="Room code"
-            autocomplete="off" style="width: 112px; text-transform: uppercase;" required />
+            aria-label="Room code to join or switch" autocomplete="off" style="width: 112px; text-transform: uppercase;" required />
           <button type="submit" class="btn btn-doubt btn-sm">Join / Change Room</button>
         </form>
         <p class="error-text hidden" id="stu-switch-room-error" style="width: 100%; margin: 0;"></p>
@@ -405,9 +407,9 @@
         </div>
       </section>
 
-      <div class="mobile-tabs" id="student-mobile-tabs" role="tablist">
-        <button type="button" class="mobile-tab active" data-stu-tab="compose">Write</button>
-        <button type="button" class="mobile-tab" data-stu-tab="doubts">Doubts &amp; Files <span class="tab-count"
+      <div class="mobile-tabs" id="student-mobile-tabs" role="tablist" aria-label="Student mobile workspace tabs">
+        <button type="button" class="mobile-tab active" data-stu-tab="compose" role="tab" aria-selected="true">Write</button>
+        <button type="button" class="mobile-tab" data-stu-tab="doubts" role="tab" aria-selected="false">Doubts &amp; Files <span class="tab-count"
             id="tab-doubts-count">0</span></button>
       </div>
 
@@ -536,15 +538,15 @@
             <option value="">Your rooms...</option>
           </select>
           <input type="text" id="fac-join-room-input" class="mono" minlength="3" maxlength="6" placeholder="Room code"
-            autocomplete="off" style="width: 112px; text-transform: uppercase;" required />
+            aria-label="Faculty room code to join" autocomplete="off" style="width: 112px; text-transform: uppercase;" required />
           <button type="submit" class="btn btn-lav btn-sm">Join Room</button>
           <span class="error-text hidden" id="fac-join-room-error" style="margin: 0;"></span>
         </form>
         <form id="fac-create-room-form" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
           <input type="text" id="fac-new-room-name" minlength="2" maxlength="70" placeholder="New room / subject name"
-            autocomplete="off" style="min-width: 190px;" required />
+            aria-label="New room or subject name" autocomplete="off" style="min-width: 190px;" required />
           <input type="text" id="fac-new-room-code" class="mono" maxlength="6" placeholder="Code (optional)"
-            autocomplete="off" style="width: 120px; text-transform: uppercase;" />
+            aria-label="Optional custom room code" autocomplete="off" style="width: 120px; text-transform: uppercase;" />
           <button type="submit" class="btn btn-mint btn-sm">Create Room</button>
           <span class="error-text hidden" id="fac-create-room-error" style="margin: 0;"></span>
         </form>
@@ -580,13 +582,13 @@
         <button type="button" class="btn btn-mint" id="btn-quick-rectify">Mark Rectified</button>
       </div>
 
-      <div class="mobile-tabs four" id="faculty-mobile-tabs" role="tablist">
-        <button type="button" class="mobile-tab active" data-fac-tab="mistakes">Mistakes <span class="tab-count"
+      <div class="mobile-tabs four" id="faculty-mobile-tabs" role="tablist" aria-label="Faculty mobile workspace tabs">
+        <button type="button" class="mobile-tab active" data-fac-tab="mistakes" role="tab" aria-selected="true">Mistakes <span class="tab-count"
             id="tab-mistakes-count">0</span></button>
-        <button type="button" class="mobile-tab" data-fac-tab="doubts">Doubts <span class="tab-count"
+        <button type="button" class="mobile-tab" data-fac-tab="doubts" role="tab" aria-selected="false">Doubts <span class="tab-count"
             id="tab-fac-doubts-count">0</span></button>
-        <button type="button" class="mobile-tab" data-fac-tab="share">Share</button>
-        <button type="button" class="mobile-tab" data-fac-tab="quiz">AI Quiz</button>
+        <button type="button" class="mobile-tab" data-fac-tab="share" role="tab" aria-selected="false">Share</button>
+        <button type="button" class="mobile-tab" data-fac-tab="quiz" role="tab" aria-selected="false">AI Quiz</button>
       </div>
 
       <div class="faculty-columns">
@@ -631,13 +633,13 @@
 
         <form id="resource-form" class="resource-form">
           <div class="resource-inputs">
-            <input type="text" id="res-title" maxlength="90" placeholder="Title (e.g. Unit 3 Notes / Formula)" />
+            <input type="text" id="res-title" maxlength="90" aria-label="Shared resource title" placeholder="Title (e.g. Unit 3 Notes / Formula)" />
             <label class="file-pick-btn">
               <input type="file" id="res-file" />
               <span id="res-file-label">Attach File (max 5MB)</span>
             </label>
           </div>
-          <textarea id="res-text" rows="2" maxlength="2000"
+          <textarea id="res-text" rows="2" maxlength="2000" aria-label="Shared notes text or links"
             placeholder="Paste text, notes, links, or code for students..."></textarea>
           <div class="resource-submit-row">
             <span class="muted" id="res-status"></span>
@@ -701,10 +703,10 @@
             <span class="role-kicker" id="adm-role-subtitle" style="margin: 0;">Admin Workspace</span>
           </div>
 
-          <div class="admin-nav-tabs" role="tablist">
+          <div class="admin-nav-tabs" role="tablist" aria-label="Admin workspace sections">
             <button type="button" class="admin-tab active" data-adm-tab="classes"
-              id="tab-adm-sessions">Sessions</button>
-            <button type="button" class="admin-tab" data-adm-tab="admins" id="tab-adm-admins">Admins</button>
+              id="tab-adm-sessions" role="tab" aria-selected="true">Sessions</button>
+            <button type="button" class="admin-tab" data-adm-tab="admins" id="tab-adm-admins" role="tab" aria-selected="false">Admins</button>
           </div>
         </section>
 
@@ -905,6 +907,7 @@
                     style="padding: 10px 12px; border: 1px dashed rgba(15,23,42,0.14); border-radius: 10px; display:flex; flex-direction:column; gap:8px;">
                     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                       <input type="text" id="adm-email-stu-filter"
+                        aria-label="Filter email recipients by Roll No, Name, or Email"
                         placeholder="Filter students by Roll No, Name, or Email..." autocomplete="off"
                         style="flex:1; min-width:160px;" />
                       <button type="button" class="btn btn-soft btn-sm" id="btn-adm-email-select-all">Select
@@ -953,18 +956,18 @@
             <button type="button" class="btn btn-soft btn-sm" id="btn-adm-info-back">← Back to Admin Dashboard</button>
             <span class="role-kicker" id="adm-info-title" style="margin: 0;">Student Info Dashboard</span>
           </div>
-          <div class="admin-nav-tabs" role="tablist">
+          <div class="admin-nav-tabs" role="tablist" aria-label="Admin directory sections">
             <button type="button" class="admin-tab active" data-adm-info-tab="students"
-              id="tab-adm-info-students">Student Info</button>
-            <button type="button" class="admin-tab" data-adm-info-tab="faculties" id="tab-adm-info-faculties">Faculty
+              id="tab-adm-info-students" role="tab" aria-selected="true">Student Info</button>
+            <button type="button" class="admin-tab" data-adm-info-tab="faculties" id="tab-adm-info-faculties" role="tab" aria-selected="false">Faculty
               Info</button>
             <button type="button" class="admin-tab" data-adm-info-tab="departments"
-              id="tab-adm-info-departments">Department Info</button>
+              id="tab-adm-info-departments" role="tab" aria-selected="false">Department Info</button>
             <button type="button" class="admin-tab" data-adm-info-tab="subjects"
-              id="tab-adm-info-subjects">Subjects</button>
-            <button type="button" class="admin-tab" data-adm-info-tab="admins" id="tab-adm-info-admins">Admin
+              id="tab-adm-info-subjects" role="tab" aria-selected="false">Subjects</button>
+            <button type="button" class="admin-tab" data-adm-info-tab="admins" id="tab-adm-info-admins" role="tab" aria-selected="false">Admin
               Info</button>
-            <button type="button" class="admin-tab" data-adm-info-tab="extractor" id="tab-adm-info-extractor">✦ File /
+            <button type="button" class="admin-tab" data-adm-info-tab="extractor" id="tab-adm-info-extractor" role="tab" aria-selected="false">✦ File /
               Photo Import</button>
           </div>
           <button type="button" class="btn btn-soft btn-sm" id="btn-adm-refresh-students">Refresh</button>
@@ -1488,7 +1491,7 @@
 
             <form id="adm-extractor-form" class="auth-form" autocomplete="off">
               <div class="two-fields">
-                <label class="field">
+                <div class="field">
                   <span>Upload File or Photo (Image, Excel, CSV, PDF, JSON, TXT)</span>
                   <label class="file-pick-btn"
                     style="display:flex; align-items:center; justify-content:space-between; padding:12px; border:2px dashed rgba(56,189,248,0.5); border-radius:12px; cursor:pointer;">
@@ -1498,7 +1501,7 @@
                   </label>
                   <img id="adm-ext-img-preview" class="hidden" alt="Selected photo preview"
                     style="margin-top:8px; max-height:160px; max-width:100%; border-radius:10px; border:1px solid rgba(15,23,42,0.12); object-fit:contain;" />
-                </label>
+                </div>
 
                 <label class="field">
                   <span>Or Paste Unstructured Text / Roster Notes</span>
@@ -1605,16 +1608,16 @@
   </div>
 
   <!-- 6-Second Student Quick Rating Popup (triggered automatically when faculty ends class) -->
-  <div class="modal-backdrop hidden" id="student-review-modal">
+  <div class="modal-backdrop hidden" id="student-review-modal" role="dialog" aria-modal="true" aria-labelledby="review-modal-title">
     <div class="modal surface-card review-modal-box">
       <div class="modal-head">
         <div>
-          <h3>Rate Today's Class</h3>
-          <p class="muted">Quick anonymous rating — closes automatically.</p>
+          <h3 id="review-modal-title">Rate Today's Class</h3>
+          <p class="muted">Quick anonymous rating — pauses automatically while you interact.</p>
         </div>
         <div class="quiz-workspace-actions">
           <span class="count-pill count-butter" id="review-popup-timer">6s</span>
-          <button type="button" class="btn btn-soft btn-sm" id="review-modal-close">×</button>
+          <button type="button" class="btn btn-soft btn-sm" id="review-modal-close" aria-label="Close rating popup">×</button>
         </div>
       </div>
 
@@ -1635,7 +1638,7 @@
         </div>
 
         <div class="review-submit-row">
-          <input type="text" id="review-comment" maxlength="160"
+          <input type="text" id="review-comment" maxlength="160" aria-label="Optional class rating feedback"
             placeholder="Optional feedback (e.g. Clear examples)" />
           <button type="submit" class="btn btn-mint" id="btn-submit-review">Submit Rating</button>
         </div>
@@ -1648,10 +1651,10 @@
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
   <!-- Faculty Class Students List Modal -->
-  <div class="modal-backdrop hidden" id="students-modal">
+  <div class="modal-backdrop hidden" id="students-modal" role="dialog" aria-modal="true" aria-labelledby="students-modal-title">
     <div class="modal surface-card students-modal-box">
       <div class="modal-head">
-        <h3>Students in Class (<span id="students-modal-count">0</span>)</h3>
+        <h3 id="students-modal-title">Students in Class (<span id="students-modal-count">0</span>)</h3>
         <button type="button" class="btn btn-soft btn-sm" id="students-close">Close</button>
       </div>
       <div id="fac-students-list" class="feed-list students-scroll"></div>
@@ -1660,9 +1663,9 @@
 
   <!-- QR & Join Link Modal -->
   <div class="modal-backdrop hidden" id="qr-modal">
-    <div class="modal surface-card qr-modal-box">
+    <div class="modal surface-card qr-modal-box" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
       <div class="modal-head">
-        <h3>Join This Class</h3>
+        <h3 id="qr-modal-title">Join This Class</h3>
         <button type="button" class="btn btn-soft btn-sm" id="qr-close">Close</button>
       </div>
       <p class="muted">Students can scan this QR code or open the link below in any browser:</p>
@@ -1677,7 +1680,7 @@
         </div>
         <div class="url-box mono" id="qr-url-text">Loading...</div>
       </div>
-      <p class="muted" style="margin: 10px 0 0; font-size: 0.8rem;">
+      <p class="muted hidden" id="qr-lan-note" style="margin: 10px 0 0; font-size: 0.8rem;">
         If your phone says this site is unreachable on the same Wi-Fi: allow TCP port 3000 in Windows Firewall, or connect both devices via a Mobile Hotspot and reopen QR.
       </p>
     </div>

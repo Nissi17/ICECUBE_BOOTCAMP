@@ -2150,3 +2150,180 @@ test("Supabase cloud persistence recovers Admin login after local db.json wipe a
     try { fs.rmSync(mockTempDir, { recursive: true, force: true }); } catch (_) {}
   }
 });
+
+test("Backend Phase 2: Pagination, AI/Extract Rate Limits, Info Enumeration Guard & Attachment Recovery", async () => {
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  const mockTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "spot-phase2-"));
+  const script = `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const remoteRows = new Map();
+    const mockDbPath = require.resolve("./database.js");
+
+    function installMultiRowMockSupabase() {
+      require.cache[mockDbPath] = {
+        id: mockDbPath,
+        filename: mockDbPath,
+        loaded: true,
+        exports: {
+          from(table) {
+            assert.equal(table, "spot_state");
+            let filterVal = null;
+            return {
+              select() { return this; },
+              eq(_col, val) { filterVal = val; return this; },
+              delete() { return { eq(_c, val) { remoteRows.delete(val); return Promise.resolve({ error: null }); } }; },
+              async maybeSingle() {
+                return { data: remoteRows.get(filterVal) || null, error: null };
+              },
+              async upsert(doc) {
+                remoteRows.set(doc.id, JSON.parse(JSON.stringify(doc)));
+                return { error: null };
+              }
+            };
+          }
+        }
+      };
+    }
+
+    (async () => {
+      installMultiRowMockSupabase();
+      const s1 = require("./server.js");
+      await new Promise((r) => s1.server.listen(0, "127.0.0.1", r));
+      const base1 = "http://127.0.0.1:" + s1.server.address().port;
+
+      // 1. Unauthenticated /api/info?room=FAKE must NOT expose 404 existence oracle
+      const probeRes = await fetch(base1 + "/api/info?room=ZZZZ99");
+      assert.equal(probeRes.status, 200);
+      const probeJson = await probeRes.json();
+      assert.equal(probeJson.roomCode, "");
+
+      // Sign up Admin + create Dept/Faculty/Class + 3 Students
+      const admRes = await (await fetch(base1 + "/api/admin/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "P2" },
+        body: JSON.stringify({ name: "Phase2 Admin", username: "p2admin@gmail.com", password: "Phase2Password", setupKey: "Phase2SetupKey" })
+      })).json();
+      assert.ok(admRes.token, JSON.stringify(admRes));
+
+      const facRes = await (await fetch(base1 + "/api/admin/faculties", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": admRes.token, "User-Agent": "P2" },
+        body: JSON.stringify({ name: "Prof P2", department: "CSE", subjects: ["OS"], username: "p2fac@college.edu", password: "Phase2Password" })
+      })).json();
+      assert.ok(facRes.ok, JSON.stringify(facRes));
+      const clsRes = await (await fetch(base1 + "/api/admin/classes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": admRes.token, "User-Agent": "P2" },
+        body: JSON.stringify({ name: "OS Session", roomCode: "P2R1", facultyId: facRes.faculty.id })
+      })).json();
+      assert.ok(clsRes.ok, JSON.stringify(clsRes));
+
+      for (let i = 1; i <= 3; i++) {
+        await fetch(base1 + "/api/admin/students", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Admin-Token": admRes.token, "User-Agent": "P2" },
+          body: JSON.stringify({ name: "Student " + i, rollNo: "P2S" + i, username: "p2s" + i + "@college.edu", password: "Phase2Password", department: "CSE", section: "A", year: "2", semester: "1" })
+        });
+      }
+
+      // 2. Paginated /api/admin/dashboard
+      const page1 = await (await fetch(base1 + "/api/admin/dashboard?page=1&limit=2", {
+        headers: { "X-Admin-Token": admRes.token, "User-Agent": "P2" }
+      })).json();
+      assert.equal(page1.students.length, 2);
+      assert.equal(page1.pagination.totalStudents, 3);
+      assert.equal(page1.pagination.totalPages, 2);
+
+      const page2 = await (await fetch(base1 + "/api/admin/dashboard?page=2&limit=2", {
+        headers: { "X-Admin-Token": admRes.token, "User-Agent": "P2" }
+      })).json();
+      assert.equal(page2.students.length, 1);
+
+      // Authenticated caller on unknown room still receives 404
+      const authProbe = await fetch(base1 + "/api/info?room=ZZZZ99", {
+        headers: { "X-Admin-Token": admRes.token, "User-Agent": "P2" }
+      });
+      assert.equal(authProbe.status, 404);
+
+      // 3. Faculty login + upload class resource + simulate local disk wipe -> verify Supabase recovery
+      const facLogin = await (await fetch(base1 + "/api/faculty/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "P2" },
+        body: JSON.stringify({ roomCode: "P2R1", username: "p2fac@college.edu", password: "Phase2Password" })
+      })).json();
+      assert.ok(facLogin.token, JSON.stringify(facLogin));
+
+      const sampleContent = "Phase 2 Durable Attachment Content";
+      const upRes = await (await fetch(base1 + "/api/resources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Faculty-Token": facLogin.token, "User-Agent": "P2" },
+        body: JSON.stringify({
+          roomCode: "P2R1",
+          title: "Week 1 Notes",
+          fileName: "notes.txt",
+          dataBase64: "data:text/plain;base64," + Buffer.from(sampleContent).toString("base64")
+        })
+      })).json();
+      assert.ok(upRes.ok && upRes.resource && upRes.resource.id);
+
+      // Wait briefly for debounced saveDb() before restart simulation
+      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => s1.server.close(r));
+
+      // Wipe entire DATA_DIR (db.json + uploads/) before second boot
+      fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+      fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
+      delete require.cache[require.resolve("./server.js")];
+      installMultiRowMockSupabase();
+
+      const s2 = require("./server.js");
+      await new Promise((r) => s2.server.listen(0, "127.0.0.1", r));
+      const base2 = "http://127.0.0.1:" + s2.server.address().port;
+
+      const dlRes = await fetch(base2 + "/api/resources/P2R1/" + upRes.resource.id + "/download", {
+        headers: { "X-Faculty-Token": facLogin.token, "User-Agent": "P2" }
+      });
+      assert.equal(dlRes.status, 200, "Attachment must recover from Supabase after disk wipe");
+      assert.equal(await dlRes.text(), sampleContent);
+
+      // 4. Rate limit on /api/quiz/generate triggers 429 cleanly after 12 calls
+      let hit429 = false;
+      for (let k = 0; k < 14; k++) {
+        const qr = await fetch(base2 + "/api/quiz/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Faculty-Token": facLogin.token, "User-Agent": "P2" },
+          body: JSON.stringify({ roomCode: "P2R1", topicText: "x" })
+        });
+        if (qr.status === 429) { hit429 = true; break; }
+      }
+      assert.ok(hit429, "AI quiz endpoint must enforce 429 rate limit");
+
+      await new Promise((r) => s2.server.close(r));
+      console.log("PHASE2_BACKEND_OK");
+    })().catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+  `;
+
+  try {
+    const out = execFileSync(process.execPath, ["-e", script], {
+      cwd: spotDir,
+      env: {
+        ...process.env,
+        DATA_DIR: mockTempDir,
+        SPOT_DISABLE_SUPABASE: "0",
+        ADMIN_SETUP_KEY: "Phase2SetupKey",
+        SUPABASE_URL: "https://mock.supabase.co",
+        SUPABASE_KEY: "mock-key"
+      },
+      encoding: "utf8"
+    });
+    assert.ok(out.includes("PHASE2_BACKEND_OK"));
+  } finally {
+    try { fs.rmSync(mockTempDir, { recursive: true, force: true }); } catch (_) {}
+  }
+});

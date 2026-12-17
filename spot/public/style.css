@@ -71,6 +71,21 @@ html, body {
 }
 
 .hidden { display: none !important; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+:focus-visible {
+  outline: 3px solid #6b46c1;
+  outline-offset: 2px;
+}
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); font-size: 0.87rem; }
 
@@ -1587,13 +1602,27 @@ html, body {
   white-space: nowrap;
 }
 
-.file-pick-btn:hover {
+.file-pick-btn:hover,
+.file-pick-btn:focus-within {
   background: var(--sky-bg);
   border-color: var(--sky-border);
 }
 
+.file-pick-btn:focus-within {
+  outline: 3px solid #6b46c1;
+  outline-offset: 2px;
+}
+
 .file-pick-btn input[type="file"] {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .resource-submit-row {
@@ -2047,13 +2076,27 @@ html, body {
 }
 
 .pdf-dropzone:hover,
-.pdf-dropzone.dragover {
+.pdf-dropzone.dragover,
+.pdf-dropzone:focus-within {
   background: #ede6ff;
   border-color: var(--lav-ink);
 }
 
+.pdf-dropzone:focus-within {
+  outline: 3px solid #6b46c1;
+  outline-offset: 2px;
+}
+
 .pdf-dropzone input[type="file"] {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .pdf-drop-title {
@@ -2730,7 +2773,11 @@ html, body {
   transform: translate(-50%, -50%) scale(1.16);
   box-shadow: 0 22px 48px rgba(27, 29, 44, 0.16);
   z-index: 30;
-  outline: none;
+}
+
+.sol-circle:focus-visible {
+  outline: 3px solid #6b46c1;
+  outline-offset: 4px;
 }
 
 .sol-circle:hover .circle-detail,
@@ -3076,10 +3123,18 @@ html, body {
   transform: scale(0.98);
 }
 
-.rt-tile-0 { background: linear-gradient(135deg, #e23b57, #c72844); }
+.rt-tile-0 { background: linear-gradient(135deg, #c81e3b, #a7152f); }
 .rt-tile-1 { background: linear-gradient(135deg, #2b6fe8, #1c54bd); }
-.rt-tile-2 { background: linear-gradient(135deg, #dfa21d, #bd8209); }
-.rt-tile-3 { background: linear-gradient(135deg, #279b5b, #1a7a45); }
+.rt-tile-2 {
+  background: linear-gradient(135deg, #fbbf24, #f59e0b);
+  color: #1a1d24;
+}
+.rt-tile-2 .rt-shape,
+.rt-tile-2 .rt-tile-count {
+  background: rgba(26, 29, 36, 0.14);
+  color: #1a1d24;
+}
+.rt-tile-3 { background: linear-gradient(135deg, #167943, #0f6235); }
 
 .rt-shape {
   width: 38px;

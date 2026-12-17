@@ -4,16 +4,21 @@
   --text: #0f172a;
   --muted: #64748b;
   --border: #e2e8f0;
-  --sky: #0284c7;
+  --sky: #0369a1;
   --sky-soft: #e0f2fe;
-  --lav: #7c3aed;
+  --lav: #6d28d9;
   --lav-soft: #ede9fe;
-  --mint: #059669;
+  --mint: #047857;
   --mint-soft: #d1fae5;
-  --rose: #dc2626;
+  --rose: #b91c1c;
   --rose-soft: #fee2e2;
-  --amber: #d97706;
+  --amber: #92400e;
   --amber-soft: #fef3c7;
+}
+
+:focus-visible {
+  outline: 3px solid #6d28d9;
+  outline-offset: 2px;
 }
 
 * {
@@ -155,13 +160,27 @@ body {
   transition: border-color 0.2s, background 0.2s;
 }
 
-.dropzone.drag-over {
+.dropzone.drag-over,
+.dropzone:focus-within {
   border-color: var(--sky);
   background: var(--sky-soft);
 }
 
+.dropzone:focus-within {
+  outline: 3px solid #6d28d9;
+  outline-offset: 2px;
+}
+
 .dropzone input[type="file"] {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .dropzone-icon {

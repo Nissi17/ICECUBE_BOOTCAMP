@@ -595,13 +595,16 @@ function createRoomState(code, facultyId, className, facultyName, saved = null) 
 
 const SUPABASE_STATE_TABLE = "spot_state";
 const SUPABASE_STATE_ID = "primary";
+const SUPABASE_FILE_PREFIX = "file:";
 const supabaseSyncState = {
   enabled: Boolean(supabase),
   ready: !supabase,
   hydratedFromRemote: false,
   syncedOk: false,
   warnedMissingTable: false,
-  lastError: ""
+  lastError: "",
+  hydrationError: "",
+  remoteUpdatedAt: 0
 };
 let supabaseWriteChain = Promise.resolve();
 
@@ -667,16 +670,18 @@ function queueSupabaseSave(payload) {
   const snapshot = JSON.parse(JSON.stringify(payload));
   supabaseWriteChain = supabaseWriteChain.then(async () => {
     try {
+      const nextUpdatedAt = Math.max(Date.now(), (supabaseSyncState.remoteUpdatedAt || 0) + 1);
       const { error } = await supabase
         .from(SUPABASE_STATE_TABLE)
         .upsert(
-          { id: SUPABASE_STATE_ID, payload: snapshot, updated_at: Date.now() },
+          { id: SUPABASE_STATE_ID, payload: snapshot, updated_at: nextUpdatedAt },
           { onConflict: "id" }
         );
       if (error) {
         logSupabaseOnce("Write skipped", error);
         return false;
       }
+      supabaseSyncState.remoteUpdatedAt = nextUpdatedAt;
       supabaseSyncState.syncedOk = true;
       supabaseSyncState.lastError = "";
       return true;
@@ -686,6 +691,62 @@ function queueSupabaseSave(payload) {
     }
   });
   return supabaseWriteChain;
+}
+
+async function saveResourceBlob(storedName, buf, fileName = "") {
+  if (!supabase || !storedName || !buf) return false;
+  try {
+    const id = `${SUPABASE_FILE_PREFIX}${storedName}`;
+    const { error } = await supabase
+      .from(SUPABASE_STATE_TABLE)
+      .upsert(
+        {
+          id,
+          payload: {
+            b64: buf.toString("base64"),
+            fileName: fileName || storedName,
+            size: buf.length
+          },
+          updated_at: Date.now()
+        },
+        { onConflict: "id" }
+      );
+    if (error) {
+      logSupabaseOnce("Attachment upload sync skipped", error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    logSupabaseOnce("Attachment upload sync failed", err);
+    return false;
+  }
+}
+
+async function loadResourceBlob(storedName) {
+  if (!supabase || !storedName) return null;
+  try {
+    const { data, error } = await supabase
+      .from(SUPABASE_STATE_TABLE)
+      .select("payload")
+      .eq("id", `${SUPABASE_FILE_PREFIX}${storedName}`)
+      .maybeSingle();
+    if (error || !data || !data.payload || typeof data.payload.b64 !== "string") {
+      return null;
+    }
+    return Buffer.from(data.payload.b64, "base64");
+  } catch (_) {
+    return null;
+  }
+}
+
+function deleteResourceBlob(storedName) {
+  if (!supabase || !storedName) return Promise.resolve(false);
+  return supabase
+    .from(SUPABASE_STATE_TABLE)
+    .delete()
+    .eq("id", `${SUPABASE_FILE_PREFIX}${storedName}`)
+    .then(({ error }) => !error)
+    .catch(() => false);
 }
 
 function saveDb() {
@@ -807,6 +868,7 @@ async function hydrateFromSupabase() {
       .maybeSingle();
     if (error) {
       logSupabaseOnce("Startup load skipped", error);
+      supabaseSyncState.hydrationError = error.message || "Supabase startup load failed";
       supabaseSyncState.ready = true;
       return;
     }
@@ -816,8 +878,10 @@ async function hydrateFromSupabase() {
         writeDbFile(buildDbPayload());
       } catch (_) {}
       supabaseSyncState.hydratedFromRemote = true;
+      supabaseSyncState.remoteUpdatedAt = Number(data.updated_at || 0);
       supabaseSyncState.syncedOk = true;
       supabaseSyncState.lastError = "";
+      supabaseSyncState.hydrationError = "";
     } else if (
       db.admins.length > 0 ||
       db.students.length > 0 ||
@@ -825,11 +889,14 @@ async function hydrateFromSupabase() {
       db.departments.length > 0
     ) {
       await queueSupabaseSave(buildDbPayload());
+      supabaseSyncState.hydrationError = "";
     } else {
       supabaseSyncState.syncedOk = true;
+      supabaseSyncState.hydrationError = "";
     }
   } catch (err) {
     logSupabaseOnce("Startup load failed", err);
+    supabaseSyncState.hydrationError = err && err.message ? err.message : "Supabase startup load failed";
   } finally {
     supabaseSyncState.ready = true;
   }
@@ -1618,6 +1685,29 @@ function clearAuthFailures(rateOrKey) {
   }
 }
 
+const routeWindowLimits = new Map();
+function consumeFixedWindowLimit(req, bucket, identifier = "", limit = 20, windowMs = 60000) {
+  const ip = getClientIp(req);
+  const normId = String(identifier || "").trim().toLowerCase().slice(0, 64);
+  const key = normId ? `${bucket}:${ip}:${normId}` : `${bucket}:${ip}`;
+  const now = Date.now();
+  if (routeWindowLimits.size > 2000) {
+    for (const [k, v] of routeWindowLimits.entries()) {
+      if (!v || now >= v.resetAt) routeWindowLimits.delete(k);
+    }
+  }
+  const prev = routeWindowLimits.get(key);
+  if (!prev || now >= prev.resetAt) {
+    routeWindowLimits.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (prev.count >= limit) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((prev.resetAt - now) / 1000)) };
+  }
+  prev.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 function resolveRoomRequestContext(req, reqUrl) {
   const rawRoomParam = (reqUrl.searchParams.get("room") || "").trim().toUpperCase();
   const inQuiz = reqUrl.searchParams.get("inQuiz") === "1";
@@ -2329,10 +2419,20 @@ function buildAdminEmailPayload(adminId = "") {
   };
 }
 
-function buildAdminDashboardPayload(adminId = "") {
+function buildAdminDashboardPayload(adminId = "", paginationOpts = null) {
   const emailData = buildAdminEmailPayload(adminId);
-  return {
-    admins: db.admins.map((a) => ({
+  const usePagination = Boolean(
+    paginationOpts &&
+    (paginationOpts.page !== null || paginationOpts.limit !== null)
+  );
+  const page = usePagination ? Math.max(1, parseInt(paginationOpts.page, 10) || 1) : 1;
+  const limit = usePagination ? Math.max(1, Math.min(500, parseInt(paginationOpts.limit, 10) || 50)) : 0;
+  const slicePage = (arr) => {
+    if (!usePagination) return arr;
+    const start = (page - 1) * limit;
+    return arr.slice(start, start + limit);
+  };
+  const allAdmins = db.admins.map((a) => ({
       id: a.id,
       name: a.name,
       username: a.username,
@@ -2340,8 +2440,8 @@ function buildAdminDashboardPayload(adminId = "") {
       role: "admin",
       assignedBy: a.assignedBy || "Sign-up",
       createdAt: a.createdAt
-    })),
-    departments: db.departments.map((d) => {
+    }));
+  const allDepartments = db.departments.map((d) => {
       const dName = d.name.trim().toLowerCase();
       const dCode = (d.code || "").trim().toLowerCase();
       return {
@@ -2360,8 +2460,8 @@ function buildAdminDashboardPayload(adminId = "") {
         ).length,
         studentCount: db.students.filter((st) => st.departmentId === d.id).length
       };
-    }),
-    subjects: (Array.isArray(db.subjects) ? db.subjects : []).map((sub) => {
+    });
+  const allSubjects = (Array.isArray(db.subjects) ? db.subjects : []).map((sub) => {
       const dept = sub.departmentId ? db.departments.find((d) => d.id === sub.departmentId) : null;
       return {
         id: sub.id,
@@ -2372,8 +2472,8 @@ function buildAdminDashboardPayload(adminId = "") {
         createdBy: sub.createdBy || "Admin",
         createdAt: sub.createdAt
       };
-    }),
-    sections: db.sections.map((sec) => {
+    });
+  const allSections = db.sections.map((sec) => {
       const dept = db.departments.find((d) => d.id === sec.departmentId);
       return {
         id: sec.id,
@@ -2386,13 +2486,13 @@ function buildAdminDashboardPayload(adminId = "") {
         createdAt: sec.createdAt,
         studentCount: db.students.filter((st) => st.sectionId === sec.id).length
       };
-    }),
-    faculties: db.faculties.map(sanitizeFaculty),
-    students: db.students
+    });
+  const allFaculties = db.faculties.map(sanitizeFaculty);
+  const allStudents = db.students
       .slice()
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-      .map(sanitizeStudent),
-    classes: db.classes.map((c) => {
+      .map(sanitizeStudent);
+  const allClasses = db.classes.map((c) => {
       const live = rooms.get(c.roomCode);
       return {
         id: c.id,
@@ -2408,13 +2508,32 @@ function buildAdminDashboardPayload(adminId = "") {
         connectedCount: live ? getUniqueStudentCount(live) : 0,
         studentCount: db.students.filter((s) => s.roomCode === c.roomCode).length
       };
-    }),
+    });
+  const payload = {
+    admins: allAdmins,
+    departments: allDepartments,
+    subjects: allSubjects,
+    sections: allSections,
+    faculties: slicePage(allFaculties),
+    students: slicePage(allStudents),
+    classes: slicePage(allClasses),
     passwordResetRequests: (pruneExpiredResetRequests(), db.passwordResetRequests)
       .filter((r) => r.status === "pending")
       .slice()
       .sort((a, b) => (b.requestedAt || 0) - (a.requestedAt || 0)),
     emailData
   };
+  if (usePagination) {
+    payload.pagination = {
+      page,
+      limit,
+      totalStudents: allStudents.length,
+      totalFaculties: allFaculties.length,
+      totalClasses: allClasses.length,
+      totalPages: Math.max(1, Math.ceil(Math.max(allStudents.length, allFaculties.length, allClasses.length) / limit))
+    };
+  }
+  return payload;
 }
 
 function serveStatic(req, reqPath, res) {
@@ -2501,6 +2620,15 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname.startsWith("/api/")) {
     await ensureSupabaseReady();
+    if (
+      supabaseSyncState.enabled &&
+      supabaseSyncState.hydrationError &&
+      !supabaseSyncState.hydratedFromRemote &&
+      ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)
+    ) {
+      json(res, 503, { error: "Database synchronization unavailable. Please retry shortly." });
+      return;
+    }
   }
 
   // Room join / server metadata (active classes directory restricted to authenticated sessions)
@@ -2511,8 +2639,17 @@ const server = http.createServer(async (req, res) => {
     const stuAuth = verifyStudent(req);
     const isAuthenticated = Boolean(adminAuth || facAuth || stuAuth);
 
+    if (!isAuthenticated) {
+      const rl = consumeFixedWindowLimit(req, "info_probe", "", 60, 60000);
+      if (!rl.allowed) {
+        res.setHeader("Retry-After", String(rl.retryAfterSec));
+        json(res, 429, { error: "Too many metadata requests. Please wait a moment." });
+        return;
+      }
+    }
+
     const room = reqRoomCode ? getRoom(reqRoomCode) : getRoom(defaultRoomCode);
-    if (reqRoomCode && !room) {
+    if (reqRoomCode && !room && isAuthenticated) {
       json(res, 404, { error: "Room not found." });
       return;
     }
@@ -2918,7 +3055,12 @@ const server = http.createServer(async (req, res) => {
       json(res, 403, { error: "Admin ID does not match your authenticated account." });
       return;
     }
-    json(res, 200, buildAdminDashboardPayload(admin.adminId));
+    const pageParam = reqUrl.searchParams.get("page");
+    const limitParam = reqUrl.searchParams.get("limit");
+    const paginationOpts = (pageParam !== null || limitParam !== null)
+      ? { page: pageParam, limit: limitParam }
+      : null;
+    json(res, 200, buildAdminDashboardPayload(admin.adminId, paginationOpts));
     return;
   }
 
@@ -3293,6 +3435,12 @@ const server = http.createServer(async (req, res) => {
     const doomed = rooms.get(code);
     if (doomed) {
       closeRoomForStudents(doomed, "This session was closed by the Admin.");
+      for (const r of doomed.resources || []) {
+        if (r && r.storedName) {
+          fs.promises.unlink(path.join(UPLOADS_DIR, r.storedName)).catch(() => {});
+          deleteResourceBlob(r.storedName);
+        }
+      }
     }
     db.classes = db.classes.filter((c) => c.roomCode !== code);
     rooms.delete(code);
@@ -4126,6 +4274,12 @@ const server = http.createServer(async (req, res) => {
       const body = await parseJsonBody(req, 12 * 1024 * 1024);
       const admin = requireAdmin(req, res, body.adminToken);
       if (!admin) return;
+      const extractRl = consumeFixedWindowLimit(req, "admin_extract", admin.adminId, 15, 60000);
+      if (!extractRl.allowed) {
+        res.setHeader("Retry-After", String(extractRl.retryAfterSec));
+        json(res, 429, { error: "Too many extraction requests. Please wait a minute and retry." });
+        return;
+      }
 
       const extractorUploads = path.join(__dirname, "SmartDataExtractor", "uploads");
       await fs.promises.mkdir(extractorUploads, { recursive: true });
@@ -5038,6 +5192,7 @@ const server = http.createServer(async (req, res) => {
         }
         storedName = `${room.roomCode}_${id}_${rawFileName}`;
         await fs.promises.writeFile(path.join(UPLOADS_DIR, storedName), buf);
+        await saveResourceBlob(storedName, buf, rawFileName);
         fileSize = buf.length;
       }
 
@@ -5057,6 +5212,7 @@ const server = http.createServer(async (req, res) => {
         const evicted = room.resources.pop();
         if (evicted && evicted.storedName) {
           fs.promises.unlink(path.join(UPLOADS_DIR, evicted.storedName)).catch(() => {});
+          deleteResourceBlob(evicted.storedName);
         }
       }
 
@@ -5108,9 +5264,25 @@ const server = http.createServer(async (req, res) => {
     }
     const filePath = path.join(UPLOADS_DIR, resource.storedName);
     if (!fs.existsSync(filePath)) {
-      res.writeHead(404);
-      res.end("File unavailable");
-      return;
+      const recoveredBuf = await loadResourceBlob(resource.storedName);
+      if (!recoveredBuf) {
+        res.writeHead(404);
+        res.end("File unavailable");
+        return;
+      }
+      try {
+        await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+        await fs.promises.writeFile(filePath, recoveredBuf);
+      } catch (_) {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename="${sanitizeFileName(resource.fileName || "file")}"`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store"
+        });
+        res.end(recoveredBuf);
+        return;
+      }
     }
     res.writeHead(200, {
       "Content-Type": "application/octet-stream",
@@ -5139,7 +5311,8 @@ const server = http.createServer(async (req, res) => {
     if (idx >= 0) {
       const [removed] = room.resources.splice(idx, 1);
       if (removed.storedName) {
-        try { fs.unlinkSync(path.join(UPLOADS_DIR, removed.storedName)); } catch (_) {}
+        fs.promises.unlink(path.join(UPLOADS_DIR, removed.storedName)).catch(() => {});
+        deleteResourceBlob(removed.storedName);
       }
       broadcastSnapshot(room);
     }
@@ -5436,7 +5609,8 @@ const server = http.createServer(async (req, res) => {
         room.items = [];
         for (const r of room.resources) {
           if (r.storedName) {
-            try { fs.unlinkSync(path.join(UPLOADS_DIR, r.storedName)); } catch (_) {}
+            fs.promises.unlink(path.join(UPLOADS_DIR, r.storedName)).catch(() => {});
+            deleteResourceBlob(r.storedName);
           }
         }
         room.resources = [];
@@ -5684,6 +5858,12 @@ const server = http.createServer(async (req, res) => {
         json(res, 403, { error: "Faculty authorization required." });
         return;
       }
+      const aiRl = consumeFixedWindowLimit(req, "ai_doubt", room.roomCode, 15, 60000);
+      if (!aiRl.allowed) {
+        res.setHeader("Retry-After", String(aiRl.retryAfterSec));
+        json(res, 429, { error: "Too many AI answer requests. Please wait a minute and retry." });
+        return;
+      }
       const apiKey = (process.env.GEMINI_API_KEY || "").trim();
       if (!apiKey) {
         json(res, 503, { error: "GEMINI_API_KEY is not configured. Add your key in .env and restart." });
@@ -5709,6 +5889,12 @@ const server = http.createServer(async (req, res) => {
       const room = getRoom(body.roomCode);
       if (!room || !verifyFaculty(req, room, body.facultyToken)) {
         json(res, 403, { error: "Faculty authorization required." });
+        return;
+      }
+      const quizRl = consumeFixedWindowLimit(req, "ai_quiz", room.roomCode, 12, 60000);
+      if (!quizRl.allowed) {
+        res.setHeader("Retry-After", String(quizRl.retryAfterSec));
+        json(res, 429, { error: "Too many quiz generation requests. Please wait a minute and retry." });
         return;
       }
 

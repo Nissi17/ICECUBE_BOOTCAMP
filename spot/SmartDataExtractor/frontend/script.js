@@ -375,8 +375,12 @@
 
   document.querySelectorAll("[data-db-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-db-tab]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("[data-db-tab]").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       state.activeDbTab = btn.dataset.dbTab;
       renderDbTable();
     });
