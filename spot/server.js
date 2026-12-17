@@ -43,8 +43,26 @@ const MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024; // ~5MB file after base64 overhea
 const POST_COOLDOWN_MS = 3500;
 const HEARTBEAT_MS = 20000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const RESOURCE_TTL_MS = 4 * 24 * 60 * 60 * 1000;
 const DEFAULT_SESSION_IDLE_MS = 2 * 60 * 60 * 1000;
 const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
+
+function getResourceTtlMs() {
+  const override = Number(process.env.RESOURCE_TTL_MS);
+  return Number.isFinite(override) && override > 0 ? override : RESOURCE_TTL_MS;
+}
+
+function getResourceExpiresAt(r) {
+  if (!r || !r.storedName) return null;
+  const explicit = Number(r.expiresAt);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  return (Number(r.createdAt) || 0) + getResourceTtlMs();
+}
+
+function isResourceExpired(r, now = Date.now()) {
+  const exp = getResourceExpiresAt(r);
+  return exp !== null && exp <= now;
+}
 
 function getSessionIdleMs() {
   const override = Number(process.env.SESSION_IDLE_MS);
@@ -544,7 +562,7 @@ function serializeRoomForDisk(room) {
     aiDoubtStatus: room.aiDoubtStatus && room.aiDoubtStatus.state === "running" ? null : (room.aiDoubtStatus || null),
     quiz: serializeQuizForDisk(room.quiz),
     items: room.items.map((it) => ({ ...it, votes: Array.from(it.votes || []) })),
-    resources: room.resources,
+    resources: (room.resources || []).filter((r) => !isResourceExpired(r, now)),
     lastActiveAt: room.lastActiveAt || Date.now()
   };
 }
@@ -874,6 +892,7 @@ async function hydrateFromSupabase() {
     }
     if (data && data.payload && typeof data.payload === "object") {
       applyLoadedPayloadToDb(data.payload);
+      const prunedRemote = pruneExpiredResources(Date.now(), null, { broadcast: false, save: false });
       try {
         writeDbFile(buildDbPayload());
       } catch (_) {}
@@ -882,6 +901,9 @@ async function hydrateFromSupabase() {
       supabaseSyncState.syncedOk = true;
       supabaseSyncState.lastError = "";
       supabaseSyncState.hydrationError = "";
+      if (prunedRemote > 0) {
+        await queueSupabaseSave(buildDbPayload());
+      }
     } else if (
       db.admins.length > 0 ||
       db.students.length > 0 ||
@@ -936,6 +958,7 @@ function serializeItem(item, clientId, isFaculty, rollNo, revealPostClass = fals
 }
 
 function serializeResource(r) {
+  const expiresAt = getResourceExpiresAt(r);
   return {
     id: r.id,
     title: r.title,
@@ -943,8 +966,42 @@ function serializeResource(r) {
     fileName: r.fileName || null,
     fileSize: r.fileSize || 0,
     downloadUrl: r.storedName ? `/api/resources/${encodeURIComponent(r.roomCode)}/${encodeURIComponent(r.id)}/download` : null,
-    createdAt: r.createdAt
+    createdAt: r.createdAt,
+    expiresAt
   };
+}
+
+function pruneExpiredResources(now = Date.now(), targetRoom = null, opts = {}) {
+  const { broadcast = true, save = true } = opts;
+  const roomList = targetRoom ? [targetRoom] : Array.from(rooms.values());
+  let prunedTotal = 0;
+  for (const room of roomList) {
+    if (!room || !Array.isArray(room.resources) || room.resources.length === 0) continue;
+    const kept = [];
+    let roomChanged = false;
+    for (const r of room.resources) {
+      if (isResourceExpired(r, now)) {
+        roomChanged = true;
+        prunedTotal += 1;
+        if (r.storedName) {
+          fs.promises.unlink(path.join(UPLOADS_DIR, r.storedName)).catch(() => {});
+          deleteResourceBlob(r.storedName);
+        }
+      } else {
+        kept.push(r);
+      }
+    }
+    if (roomChanged) {
+      room.resources = kept;
+      if (broadcast && room.clients && room.clients.size > 0) {
+        broadcastSnapshot(room);
+      }
+    }
+  }
+  if (prunedTotal > 0 && save) {
+    scheduleSaveDb();
+  }
+  return prunedTotal;
 }
 
 function getUniqueStudentCount(room) {
@@ -1471,6 +1528,7 @@ function closeFacultyLogsByTokenHash(tokenHash, endTime = Date.now()) {
 }
 
 function buildSnapshot(room, clientId, isFaculty, rollNo) {
+  pruneExpiredResources(Date.now(), room, { broadcast: false, save: true });
   const revealPostClass = Boolean(room.classEnded || room.reviewOpen);
   return {
     roomCode: room.roomCode,
@@ -5196,6 +5254,7 @@ const server = http.createServer(async (req, res) => {
         fileSize = buf.length;
       }
 
+      const now = Date.now();
       const resource = {
         id,
         roomCode: room.roomCode,
@@ -5204,9 +5263,11 @@ const server = http.createServer(async (req, res) => {
         fileName: rawFileName || null,
         fileSize,
         storedName,
-        createdAt: Date.now()
+        createdAt: now,
+        expiresAt: storedName ? now + getResourceTtlMs() : null
       };
 
+      pruneExpiredResources(now, room, { broadcast: false, save: false });
       room.resources.unshift(resource);
       while (room.resources.length > 40) {
         const evicted = room.resources.pop();
@@ -5217,6 +5278,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       broadcastSnapshot(room);
+      saveDb();
       json(res, 201, { ok: true, resource: serializeResource(resource) });
     } catch (err) {
       json(res, 400, { error: err.message });
@@ -5260,6 +5322,11 @@ const server = http.createServer(async (req, res) => {
     if (!resource || !resource.storedName) {
       res.writeHead(404);
       res.end("File not found");
+      return;
+    }
+    if (isResourceExpired(resource)) {
+      pruneExpiredResources(Date.now(), room, { broadcast: true, save: true });
+      json(res, 410, { error: "This shared file has expired after 4 days." });
       return;
     }
     const filePath = path.join(UPLOADS_DIR, resource.storedName);
@@ -6370,6 +6437,7 @@ const server = http.createServer(async (req, res) => {
 
 const heartbeatTimer = setInterval(() => {
   purgeExpiredSessions();
+  pruneExpiredResources();
   for (const room of rooms.values()) {
     for (const res of room.clients.keys()) {
       try {

@@ -807,13 +807,30 @@
     });
   }
 
+  function formatFileExpiry(expiresAt) {
+    if (!expiresAt) return "";
+    const diff = Number(expiresAt) - Date.now();
+    if (diff <= 0) return "Expired";
+    const mins = Math.ceil(diff / 60000);
+    const days = Math.floor(mins / 1440);
+    const hours = Math.floor((mins % 1440) / 60);
+    if (days >= 4) return "4d left";
+    if (days > 0) return `${days}d ${hours}h left`;
+    if (hours > 0) return `${hours}h left`;
+    return "<1h left";
+  }
+
   function renderResourcesList(container, isFaculty) {
-    if (state.resources.length === 0) {
+    const now = Date.now();
+    const activeResources = state.resources.filter((r) => !r.expiresAt || Number(r.expiresAt) > now);
+    if (activeResources.length === 0) {
       container.innerHTML = `<div class="empty-box">${isFaculty ? "Share notes, links, code, or files with your students." : "No notes or files shared by faculty yet."}</div>`;
       return;
     }
 
-    container.innerHTML = state.resources.map((r) => `
+    container.innerHTML = activeResources.map((r) => {
+      const expText = r.expiresAt ? formatFileExpiry(r.expiresAt) : "";
+      return `
       <article class="resource-card">
         <div class="item-top">
           <span class="resource-title">${esc(r.title)}</span>
@@ -821,15 +838,15 @@
         </div>
         ${r.noteText ? `<div class="resource-note">${esc(r.noteText)}</div>` : ""}
         <div class="resource-actions">
-          <span class="file-meta">${r.fileName ? `${esc(r.fileName)} (${formatBytes(r.fileSize)})` : "Text Note"}</span>
+          <span class="file-meta">${r.fileName ? `${esc(r.fileName)} (${formatBytes(r.fileSize)})${expText ? ` · ${esc(expText)} (4d)` : ""}` : "Text Note"}</span>
           <div class="fac-actions">
             ${r.noteText ? `<button type="button" class="btn btn-soft btn-sm" data-copy-note="${r.id}">Copy Text</button>` : ""}
             ${r.downloadUrl && String(r.downloadUrl).startsWith("/api/resources/") ? `<a class="btn btn-white btn-sm" href="${esc(r.downloadUrl)}" data-auth-download="${esc(r.downloadUrl)}" data-auth-filename="${esc(r.fileName || "file")}" download="${esc(r.fileName || "file")}">Download</a>` : ""}
             ${isFaculty ? `<button type="button" class="btn btn-soft btn-sm" data-del-res="${r.id}">Remove</button>` : ""}
           </div>
         </div>
-      </article>
-    `).join("");
+      </article>`;
+    }).join("");
 
     container.querySelectorAll("[data-copy-note]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -4396,7 +4413,7 @@
   // Faculty Resource Sharing (File, Text, Notes)
   resFile.addEventListener("change", () => {
     const f = resFile.files[0];
-    resFileLabel.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "Attach File (max 5MB)";
+    resFileLabel.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "Attach File (max 5MB · 4 days)";
   });
 
   function readFileAsBase64(file) {
@@ -4443,7 +4460,8 @@
       resTitle.value = "";
       resText.value = "";
       resFile.value = "";
-      resFileLabel.textContent = "Attach File (max 5MB)";
+      resFileLabel.textContent = "Attach File (max 5MB · 4 days)";
+      resStatus.textContent = "Files stay on website for 4 days (auto-deleted to save storage).";
       showToast("Shared with class");
     } catch (err) {
       resStatus.textContent = err.message;

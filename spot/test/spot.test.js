@@ -2327,3 +2327,135 @@ test("Backend Phase 2: Pagination, AI/Extract Rate Limits, Info Enumeration Guar
     try { fs.rmSync(mockTempDir, { recursive: true, force: true }); } catch (_) {}
   }
 });
+
+test("Shared faculty files default to 4-day expiry and purge from website + Supabase storage on expiration", async () => {
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "spot-file-ttl-"));
+
+  // Check default 4-day expiry on the running test server + UI copy
+  const indexHtml = fs.readFileSync(path.join(spotDir, "public", "index.html"), "utf8");
+  assert.ok(indexHtml.includes("4 days"), "UI must show 4-day file retention duration");
+
+  const ttlScript = `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const remoteRows = new Map();
+    const mockDbPath = require.resolve("./database.js");
+
+    require.cache[mockDbPath] = {
+      id: mockDbPath,
+      filename: mockDbPath,
+      loaded: true,
+      exports: {
+        from(table) {
+          assert.equal(table, "spot_state");
+          let filterVal = null;
+          return {
+            select() { return this; },
+            eq(_col, val) { filterVal = val; return this; },
+            delete() { return { eq(_c, val) { remoteRows.delete(val); return Promise.resolve({ error: null }); } }; },
+            async maybeSingle() { return { data: remoteRows.get(filterVal) || null, error: null }; },
+            async upsert(doc) { remoteRows.set(doc.id, JSON.parse(JSON.stringify(doc))); return { error: null }; }
+          };
+        }
+      }
+    };
+
+    (async () => {
+      const mod = require("./server.js");
+      await new Promise((r) => mod.server.listen(0, "127.0.0.1", r));
+      const base = "http://127.0.0.1:" + mod.server.address().port;
+
+      const adm = await (await fetch(base + "/api/admin/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "TTLTest" },
+        body: JSON.stringify({ name: "TTL Admin", username: "ttladmin@gmail.com", password: "TTLPassword123", setupKey: "TTLSetup" })
+      })).json();
+      assert.ok(adm.token);
+
+      const fac = await (await fetch(base + "/api/admin/faculties", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": adm.token, "User-Agent": "TTLTest" },
+        body: JSON.stringify({ name: "Prof TTL", department: "CSE", username: "ttlfac@college.edu", password: "TTLPassword123" })
+      })).json();
+      await fetch(base + "/api/admin/classes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": adm.token, "User-Agent": "TTLTest" },
+        body: JSON.stringify({ name: "TTL Session", roomCode: "TTL1", facultyId: fac.faculty.id })
+      });
+      const facAuth = await (await fetch(base + "/api/faculty/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "TTLTest" },
+        body: JSON.stringify({ roomCode: "TTL1", username: "ttlfac@college.edu", password: "TTLPassword123" })
+      })).json();
+
+      // Upload 1 file resource (with TTL=150ms) and 1 text-only note (no file)
+      const upFile = await (await fetch(base + "/api/resources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Faculty-Token": facAuth.token, "User-Agent": "TTLTest" },
+        body: JSON.stringify({
+          roomCode: "TTL1",
+          title: "Temp Slides",
+          fileName: "slides.txt",
+          dataBase64: "data:text/plain;base64," + Buffer.from("Slide deck").toString("base64")
+        })
+      })).json();
+      assert.ok(upFile.ok && upFile.resource.expiresAt > upFile.resource.createdAt);
+
+      const upNote = await (await fetch(base + "/api/resources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Faculty-Token": facAuth.token, "User-Agent": "TTLTest" },
+        body: JSON.stringify({ roomCode: "TTL1", title: "Permanent Syllabus Note", noteText: "Chapter 1-4" })
+      })).json();
+      assert.ok(upNote.ok && upNote.resource.expiresAt === null);
+
+      const hasBlobBefore = Array.from(remoteRows.keys()).some((k) => k.startsWith("file:"));
+      assert.ok(hasBlobBefore, "Uploaded file blob must exist in Supabase initially");
+
+      // Wait past 150ms expiration
+      await new Promise((r) => setTimeout(r, 240));
+
+      // Expired file download must return 410 and purge both Supabase blob & website listing
+      const dlExpired = await fetch(base + "/api/resources/TTL1/" + upFile.resource.id + "/download", {
+        headers: { "X-Faculty-Token": facAuth.token, "User-Agent": "TTLTest" }
+      });
+      assert.equal(dlExpired.status, 410);
+
+      await new Promise((r) => setTimeout(r, 80));
+      const hasBlobAfter = Array.from(remoteRows.keys()).some((k) => k.startsWith("file:"));
+      assert.equal(hasBlobAfter, false, "Expired file blob must be purged from Supabase storage");
+
+      const snap = await (await fetch(base + "/api/snapshot?room=TTL1&role=faculty", {
+        headers: { "X-Faculty-Token": facAuth.token, "User-Agent": "TTLTest" }
+      })).json();
+      assert.equal(snap.resources.length, 1);
+      assert.equal(snap.resources[0].title, "Permanent Syllabus Note");
+
+      await new Promise((r) => mod.server.close(r));
+      console.log("FILE_TTL_4DAY_OK");
+    })().catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+  `;
+
+  try {
+    const out = execFileSync(process.execPath, ["-e", ttlScript], {
+      cwd: spotDir,
+      env: {
+        ...process.env,
+        DATA_DIR: tempDir,
+        SPOT_DISABLE_SUPABASE: "0",
+        ADMIN_SETUP_KEY: "TTLSetup",
+        SUPABASE_URL: "https://mock.supabase.co",
+        SUPABASE_KEY: "mock-key",
+        RESOURCE_TTL_MS: "150"
+      },
+      encoding: "utf8"
+    });
+    assert.ok(out.includes("FILE_TTL_4DAY_OK"));
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+  }
+});

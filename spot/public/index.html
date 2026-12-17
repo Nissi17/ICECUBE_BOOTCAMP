@@ -497,6 +497,7 @@
             <div class="feed-header">
               <div>
                 <h2>Notes &amp; Files from Faculty</h2>
+                <p class="muted" style="margin:2px 0 0; font-size:0.8rem;">Shared files remain available for 4 days</p>
               </div>
               <span class="count-pill count-mint" id="stu-resources-count">0</span>
             </div>
@@ -636,13 +637,13 @@
             <input type="text" id="res-title" maxlength="90" aria-label="Shared resource title" placeholder="Title (e.g. Unit 3 Notes / Formula)" />
             <label class="file-pick-btn">
               <input type="file" id="res-file" />
-              <span id="res-file-label">Attach File (max 5MB)</span>
+              <span id="res-file-label">Attach File (max 5MB · 4 days)</span>
             </label>
           </div>
           <textarea id="res-text" rows="2" maxlength="2000" aria-label="Shared notes text or links"
             placeholder="Paste text, notes, links, or code for students..."></textarea>
           <div class="resource-submit-row">
-            <span class="muted" id="res-status"></span>
+            <span class="muted" id="res-status">Files stay on website for 4 days (auto-deleted to save storage).</span>
             <button type="submit" class="btn btn-mint" id="btn-share-resource">Share with Class</button>
           </div>
         </form>
