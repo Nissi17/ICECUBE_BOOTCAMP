@@ -1921,14 +1921,31 @@ test("No default room code on student creation, Campus Mail removed, Admin passw
     SMTP_HOST: process.env.SMTP_HOST,
     SMTP_PORT: process.env.SMTP_PORT,
     SMTP_USER: process.env.SMTP_USER,
-    SMTP_PASS: process.env.SMTP_PASS
+    SMTP_PASS: process.env.SMTP_PASS,
+    SPOT_ALLOW_LOCAL_SMTP: process.env.SPOT_ALLOW_LOCAL_SMTP
   };
   delete process.env.SMTP_HOST;
   delete process.env.SMTP_PORT;
   delete process.env.SMTP_USER;
   delete process.env.SMTP_PASS;
+  delete process.env.SPOT_ALLOW_LOCAL_SMTP;
 
   try {
+    // SSRF defense: private/loopback/link-local SMTP hosts must be rejected by default
+    for (const unsafeHost of ["169.254.169.254", "127.0.0.1", "localhost"]) {
+      const ssrfRes = await fetch(`${base}/api/admin/email-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken, "User-Agent": "SpotEmailTest-Admin" },
+        body: JSON.stringify({
+          senderEmail: "admin.owner@gmail.com",
+          appPassword: "mock-app-password-16",
+          smtpHost: unsafeHost,
+          smtpPort: 587
+        })
+      });
+      assert.equal(ssrfRes.status, 400, `Unsafe SMTP host ${unsafeHost} must be blocked with 400`);
+    }
+
     // Without saved App Password, send-email rejects cleanly with 400
     const noCfgRes = await fetch(`${base}/api/admin/send-email`, {
       method: "POST",
@@ -1936,6 +1953,9 @@ test("No default room code on student creation, Campus Mail removed, Admin passw
       body: JSON.stringify({ scope: "all", subject: "Missing Pass Test", body: "Hello students." })
     });
     assert.equal(noCfgRes.status, 400);
+
+    // Enable loopback SMTP only for local mock server verification
+    process.env.SPOT_ALLOW_LOCAL_SMTP = "1";
 
     // Admin saves own sender email + App Password pointing at local mock SMTP
     const saveCfgRes = await (await fetch(`${base}/api/admin/email-config`, {

@@ -245,7 +245,7 @@
             <input type="text" id="student-forgot-note" maxlength="160" placeholder="e.g. Forgot password during lab" />
           </label>
           <p class="error-text hidden" id="student-forgot-error"></p>
-          <p class="hint-text hidden" id="student-forgot-success" style="color:var(--mint); font-weight:700;"></p>
+          <p class="hint-text hidden" id="student-forgot-success" style="color:var(--mint-ink); font-weight:700;"></p>
           <button type="submit" class="btn btn-doubt btn-full">Notify Admin for Reset →</button>
           <button type="button" class="mini-link" id="btn-student-forgot-back">← Back to Login</button>
         </form>
@@ -1570,7 +1570,7 @@
             </div>
 
             <div class="review-tag-summary" id="adm-ext-metrics" style="margin-bottom:10px;"></div>
-            <p class="hint-text hidden" id="adm-ext-warnings" style="color: var(--peach); font-weight: 700;"></p>
+            <p class="hint-text hidden" id="adm-ext-warnings" style="color: var(--peach-ink); font-weight: 700;"></p>
             <div id="adm-ext-preview-list" class="feed-list"></div>
           </div>
         </div>
@@ -1587,6 +1587,21 @@
         <option value="Semester 2"></option>
       </datalist>
     </main>
+  </div>
+
+  <!-- Reusable In-App Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal surface-card confirm-modal-box">
+      <div class="modal-head">
+        <h3 id="confirm-modal-title">Confirm Action</h3>
+        <button type="button" class="btn btn-soft btn-sm" id="confirm-modal-close" aria-label="Cancel and close">×</button>
+      </div>
+      <p class="muted" id="confirm-modal-message" style="margin: 4px 0 16px; font-size: 0.92rem; line-height: 1.5;"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-soft btn-sm" id="confirm-modal-cancel">Cancel</button>
+        <button type="button" class="btn btn-peach-soft btn-sm" id="confirm-modal-ok">Confirm</button>
+      </div>
+    </div>
   </div>
 
   <!-- 6-Second Student Quick Rating Popup (triggered automatically when faculty ends class) -->

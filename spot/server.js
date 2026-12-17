@@ -2,6 +2,8 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const net = require("net");
+const dns = require("dns");
 const crypto = require("crypto");
 const zlib = require("zlib");
 const { spawn } = require("child_process");
@@ -141,14 +143,21 @@ function randomRoomCode() {
 
 function hashPassword(password, salt) {
   if (typeof password !== "string" || password.length === 0 || password.length > 128) {
-    throw new Error("Invalid password length.");
+    return Promise.reject(new Error("Invalid password length."));
   }
   const useSalt = salt || crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, useSalt, 64, SCRYPT_OPTS).toString("hex");
-  return { salt: useSalt, hash: derived };
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, useSalt, 64, SCRYPT_OPTS, (err, derived) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve({ salt: useSalt, hash: derived.toString("hex") });
+    });
+  });
 }
 
-function verifyPassword(password, salt, expectedHash) {
+async function verifyPassword(password, salt, expectedHash) {
   if (
     typeof password !== "string" ||
     password.length === 0 ||
@@ -160,7 +169,9 @@ function verifyPassword(password, salt, expectedHash) {
   ) {
     return false;
   }
-  const derived = crypto.scryptSync(password, salt, 64, SCRYPT_OPTS);
+  const derived = await new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, SCRYPT_OPTS, (err, buf) => (err ? reject(err) : resolve(buf)));
+  });
   const expected = Buffer.from(expectedHash, "hex");
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
@@ -453,7 +464,9 @@ function loadDb() {
       const parsed = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
       return normalizeLoadedPayload(parsed);
     }
-  } catch (_) {}
+  } catch (err) {
+    console.error(`[DB load warning] Could not parse ${DB_PATH}:`, err && err.message ? err.message : err);
+  }
   return normalizeLoadedPayload(null);
 }
 
@@ -629,12 +642,13 @@ function buildDbPayload() {
 
 function writeDbFile(payload) {
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  const serialized = JSON.stringify(payload);
   const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: 0o600 });
   try {
     fs.renameSync(tmpPath, DB_PATH);
   } catch (_) {
-    fs.writeFileSync(DB_PATH, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(DB_PATH, serialized, { encoding: "utf8", mode: 0o600 });
     try { fs.unlinkSync(tmpPath); } catch (_e) {}
   }
 }
@@ -684,7 +698,9 @@ function saveDb() {
     const payload = buildDbPayload();
     writeDbFile(payload);
     syncPromise = queueSupabaseSave(payload);
-  } catch (_) {}
+  } catch (err) {
+    console.error(`[DB write error] Failed to persist ${DB_PATH}:`, err && err.message ? err.message : err);
+  }
   return syncPromise;
 }
 
@@ -1580,7 +1596,7 @@ function recordAuthFailure(rateOrKey, windowMs = 60000) {
     : [rateOrKey.key, rateOrKey.idKey].filter(Boolean);
   for (const key of keys) {
     const isIdKey = typeof rateOrKey === "object" && rateOrKey && key === rateOrKey.idKey;
-    const lockThreshold = isIdKey ? 8 : 25;
+    const lockThreshold = isIdKey ? 8 : 15;
     const prev = authAttempts.get(key);
     if (!prev || now >= Math.max(prev.resetAt, prev.lockedUntil || 0)) {
       authAttempts.set(key, { count: 1, resetAt: now + windowMs, lockedUntil: 0 });
@@ -1978,7 +1994,7 @@ function normalizeSemester(raw) {
   return { valid: false, value: "" };
 }
 
-function createStudentAccount({ rawRoll, rawName, rawUsername, rawPassword, roomCode, departmentId = "", sectionId = "", year = "", semester = "", createdBy = "System", createdByRole = "Admin" }) {
+async function createStudentAccount({ rawRoll, rawName, rawUsername, rawPassword, roomCode, departmentId = "", sectionId = "", year = "", semester = "", createdBy = "System", createdByRole = "Admin" }) {
   const rollNo = normalizeRollNo(rawRoll || "");
   const name = validateName(rawName, 2, 60);
   const username = normalizeUsername(rawUsername);
@@ -2024,7 +2040,7 @@ function createStudentAccount({ rawRoll, rawName, rawUsername, rawPassword, room
   }
   const resolvedYear = normalizeYear(year) || (secObj ? normalizeYear(secObj.year || "") : "");
   const resolvedSemester = semCheck.value || (secObj ? normalizeSemester(secObj.semester || "").value : "");
-  const { salt, hash } = hashPassword(rawPassword);
+  const { salt, hash } = await hashPassword(rawPassword);
   const student = {
     id: crypto.randomBytes(6).toString("hex"),
     rollNo,
@@ -2097,8 +2113,53 @@ function getStudentEffectiveMeta(stu) {
 
 const adminSmtpConfigs = new Map(); // adminId -> { host, port, user, pass, tls, updatedAt }
 
+const ALLOWED_SMTP_PORTS = new Set([25, 465, 587, 2525]);
+
+function isPrivateOrReservedIp(ip) {
+  let addr = String(ip || "").trim().toLowerCase();
+  if (!addr) return true;
+  if (addr.startsWith("::ffff:")) addr = addr.slice(7);
+  if (addr === "::1" || addr === "::" || addr === "0.0.0.0") return true;
+  if (addr.includes(":")) {
+    return addr.startsWith("fc") || addr.startsWith("fd") || addr.startsWith("fe80:") || addr.startsWith("fe9") || addr.startsWith("fea") || addr.startsWith("feb");
+  }
+  const oct = addr.split(".").map(Number);
+  if (oct.length !== 4 || oct.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = oct;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
 function isValidSmtpHost(host) {
-  return typeof host === "string" && /^[a-z0-9.-]{1,120}$/i.test(host.trim());
+  const clean = typeof host === "string" ? host.trim().toLowerCase() : "";
+  if (!clean || !/^[a-z0-9.-]{1,120}$/i.test(clean)) return false;
+  if (process.env.SPOT_ALLOW_LOCAL_SMTP === "1") return true;
+  if (clean === "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local") || clean.endsWith(".internal")) {
+    return false;
+  }
+  if (net.isIP(clean) && isPrivateOrReservedIp(clean)) return false;
+  return true;
+}
+
+async function assertSafeSmtpTarget(host, port) {
+  if (!isValidSmtpHost(host)) {
+    throw new Error("Blocked unsafe or private SMTP hostname.");
+  }
+  const allowLocal = process.env.SPOT_ALLOW_LOCAL_SMTP === "1";
+  if (!allowLocal && !ALLOWED_SMTP_PORTS.has(Number(port))) {
+    throw new Error("SMTP port must be 25, 465, 587, or 2525.");
+  }
+  if (!allowLocal && !net.isIP(host)) {
+    const addrs = await dns.promises.lookup(host, { all: true }).catch(() => []);
+    if (!addrs.length || addrs.some((a) => isPrivateOrReservedIp(a.address))) {
+      throw new Error("SMTP host resolved to an unavailable or private network address.");
+    }
+  }
 }
 
 function resolveAdminSmtpConfig(adminId = "", overrides = null) {
@@ -2750,7 +2811,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       clearAuthFailures(rate);
-      const { salt, hash } = hashPassword(body.password);
+      const { salt, hash } = await hashPassword(body.password);
       const admin = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
@@ -2807,8 +2868,8 @@ const server = http.createServer(async (req, res) => {
       const idx = db.admins.findIndex((a) => String(a.username || "").trim().toLowerCase() === username);
       const admin = idx >= 0 ? db.admins[idx] : null;
       const valid = admin
-        ? verifyPassword(password, admin.salt, admin.hash)
-        : verifyPassword(password, DUMMY_SALT, DUMMY_HASH) && false;
+        ? await verifyPassword(password, admin.salt, admin.hash)
+        : ((await verifyPassword(password, DUMMY_SALT, DUMMY_HASH)) && false);
       if (!admin || !valid) {
         recordAuthFailure(rate);
         json(res, 401, { error: "Invalid username/email or password." });
@@ -2888,7 +2949,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 409, { error: "An account with this username/email already exists." });
         return;
       }
-      const { salt, hash } = hashPassword(body.password);
+      const { salt, hash } = await hashPassword(body.password);
       const newAdmin = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
@@ -2983,7 +3044,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: "Semester must be 1 or 2 (e.g. Semester 1 or Semester 2)." });
         return;
       }
-      const { salt, hash } = hashPassword(body.password);
+      const { salt, hash } = await hashPassword(body.password);
       const fac = {
         id: crypto.randomBytes(6).toString("hex"),
         name,
@@ -3091,7 +3152,7 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: passwordErr });
           return;
         }
-        const { salt, hash } = hashPassword(body.password);
+        const { salt, hash } = await hashPassword(body.password);
         target.salt = salt;
         target.hash = hash;
         passwordChanged = true;
@@ -3129,8 +3190,31 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "DELETE" && delFacMatch) {
     const admin = requireAdmin(req, res);
     if (!admin) return;
-    db.faculties = db.faculties.filter((f) => f.id !== delFacMatch[1]);
-    revokeSessionsForFaculty(delFacMatch[1]);
+    const targetFac = db.faculties.find((f) => f.id === delFacMatch[1]);
+    if (!targetFac) {
+      json(res, 404, { error: "Faculty account not found." });
+      return;
+    }
+    db.faculties = db.faculties.filter((f) => f.id !== targetFac.id);
+    for (const cls of db.classes) {
+      if (cls.facultyId === targetFac.id) {
+        cls.facultyId = "";
+        cls.facultyName = "Unassigned";
+      }
+    }
+    for (const room of rooms.values()) {
+      if (room.facultyId === targetFac.id) {
+        room.facultyId = null;
+        room.facultyName = "Unassigned";
+        for (const [clientRes, meta] of room.clients.entries()) {
+          if (meta && meta.isFaculty && meta.clientId === targetFac.id) {
+            try { clientRes.end(); } catch (_) {}
+            room.clients.delete(clientRes);
+          }
+        }
+      }
+    }
+    revokeSessionsForFaculty(targetFac.id);
     saveDb();
     json(res, 200, { ok: true, dashboard: buildAdminDashboardPayload() });
     return;
@@ -3299,6 +3383,11 @@ const server = http.createServer(async (req, res) => {
     }
     db.departments = db.departments.filter((d) => d.id !== dept.id);
     db.sections = db.sections.filter((s) => s.departmentId !== dept.id);
+    if (Array.isArray(db.subjects)) {
+      for (const sub of db.subjects) {
+        if (sub.departmentId === dept.id) sub.departmentId = "";
+      }
+    }
     for (const stu of db.students) {
       if (stu.departmentId === dept.id) {
         stu.departmentId = "";
@@ -3308,6 +3397,7 @@ const server = http.createServer(async (req, res) => {
     for (const f of db.faculties) {
       if (f.departmentId === dept.id) {
         f.departmentId = "";
+        f.department = "General";
       }
     }
     saveDb();
@@ -3560,7 +3650,7 @@ const server = http.createServer(async (req, res) => {
       const roomCode = body.roomCode !== undefined
         ? (requireString(body.roomCode) || "").trim().toUpperCase()
         : "";
-      const result = createStudentAccount({
+      const result = await createStudentAccount({
         rawRoll: requireString(body.rollNo),
         rawName: body.name,
         rawUsername: body.username,
@@ -3691,7 +3781,7 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: passwordErr });
           return;
         }
-        const { salt, hash } = hashPassword(body.password);
+        const { salt, hash } = await hashPassword(body.password);
         target.salt = salt;
         target.hash = hash;
         target.passwordUpdatedAt = Date.now();
@@ -3781,7 +3871,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: passwordErr });
         return;
       }
-      const { salt, hash } = hashPassword(body.newPassword);
+      const { salt, hash } = await hashPassword(body.newPassword);
       target.salt = salt;
       target.hash = hash;
       target.passwordUpdatedAt = Date.now();
@@ -3841,6 +3931,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: "SMTP port must be between 1 and 65535 (e.g. 587)." });
         return;
       }
+      await assertSafeSmtpTarget(host, port);
       const tls = body.smtpTls !== false;
       adminSmtpConfigs.set(admin.adminId, {
         host,
@@ -3972,6 +4063,7 @@ const server = http.createServer(async (req, res) => {
         });
         return;
       }
+      await assertSafeSmtpTarget(smtp.host, smtp.port);
 
       const smtpResult = await sendSmtpEmail({
         smtp,
@@ -4036,7 +4128,7 @@ const server = http.createServer(async (req, res) => {
       if (!admin) return;
 
       const extractorUploads = path.join(__dirname, "SmartDataExtractor", "uploads");
-      fs.mkdirSync(extractorUploads, { recursive: true });
+      await fs.promises.mkdir(extractorUploads, { recursive: true });
 
       const rawText = typeof body.rawText === "string" ? body.rawText.trim() : "";
       const rawFileName = typeof body.fileName === "string" ? path.basename(body.fileName) : "";
@@ -4059,7 +4151,7 @@ const server = http.createServer(async (req, res) => {
         const cleanedName = (rawFileName || "upload.dat").replace(/[^A-Za-z0-9._-]+/g, "_");
         safeFileName = cleanedName;
         savedPath = path.join(extractorUploads, `${crypto.randomBytes(6).toString("hex")}_${cleanedName}`);
-        fs.writeFileSync(savedPath, buf);
+        await fs.promises.writeFile(savedPath, buf);
       } else if (!rawText) {
         json(res, 400, { error: "Upload a file or photo, or paste text to extract." });
         return;
@@ -4100,7 +4192,7 @@ const server = http.createServer(async (req, res) => {
         cliOut = parsed;
       } finally {
         if (savedPath) {
-          try { fs.unlinkSync(savedPath); } catch (_) {}
+          try { await fs.promises.unlink(savedPath); } catch (_) {}
         }
       }
 
@@ -4142,7 +4234,12 @@ const server = http.createServer(async (req, res) => {
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store"
     });
-    fs.createReadStream(targetFile).pipe(res);
+    const outStream = fs.createReadStream(targetFile);
+    outStream.on("error", () => {
+      if (!res.headersSent) json(res, 500, { error: "Failed to read output file." });
+      else res.destroy();
+    });
+    outStream.pipe(res);
     return;
   }
 
@@ -4250,12 +4347,13 @@ const server = http.createServer(async (req, res) => {
             continue;
           }
           const { deptId, deptName } = ensureDeptAndSec(rawDept || "General", "", rawYear, rawSemester);
-          const { salt, hash } = hashPassword(rec.password);
+          const { salt, hash } = await hashPassword(rec.password);
           db.faculties.push({
             id: crypto.randomBytes(6).toString("hex"),
             name,
             departmentId: deptId,
             department: deptId ? deptName : (rawDept || "General").slice(0, 50),
+            subjects: normalizeSubjects(rec.subjects || []),
             year: rawYear,
             semester: rawSemester,
             username,
@@ -4268,7 +4366,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           const roomCode = String(rec.room_code || rec.roomCode || "").trim().toUpperCase();
           const { deptId, secId } = ensureDeptAndSec(rawDept, rawSec, rawYear, rawSemester);
-          const resStu = createStudentAccount({
+          const resStu = await createStudentAccount({
             rawRoll: String(rec.roll_no || rec.rollNo || ""),
             rawName: rec.name,
             rawUsername: rec.username,
@@ -4367,7 +4465,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       clearAuthFailures(rate);
-      const { salt, hash } = hashPassword(body.password);
+      const { salt, hash } = await hashPassword(body.password);
       const now = Date.now();
       const student = {
         id: crypto.randomBytes(6).toString("hex"),
@@ -4434,8 +4532,8 @@ const server = http.createServer(async (req, res) => {
 
       const student = db.students.find((s) => String(s.username || "").trim().toLowerCase() === username) || null;
       const valid = student
-        ? verifyPassword(password, student.salt, student.hash)
-        : verifyPassword(password, DUMMY_SALT, DUMMY_HASH) && false;
+        ? await verifyPassword(password, student.salt, student.hash)
+        : ((await verifyPassword(password, DUMMY_SALT, DUMMY_HASH)) && false);
 
       if (!student || !valid) {
         recordAuthFailure(rate);
@@ -4638,8 +4736,8 @@ const server = http.createServer(async (req, res) => {
 
       const faculty = db.faculties.find((f) => String(f.username || "").trim().toLowerCase() === username) || null;
       const valid = faculty
-        ? verifyPassword(password, faculty.salt, faculty.hash)
-        : verifyPassword(password, DUMMY_SALT, DUMMY_HASH) && false;
+        ? await verifyPassword(password, faculty.salt, faculty.hash)
+        : ((await verifyPassword(password, DUMMY_SALT, DUMMY_HASH)) && false);
 
       if (!faculty || !valid) {
         recordAuthFailure(rate);
@@ -4939,7 +5037,7 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         storedName = `${room.roomCode}_${id}_${rawFileName}`;
-        fs.writeFileSync(path.join(UPLOADS_DIR, storedName), buf);
+        await fs.promises.writeFile(path.join(UPLOADS_DIR, storedName), buf);
         fileSize = buf.length;
       }
 
@@ -4955,7 +5053,12 @@ const server = http.createServer(async (req, res) => {
       };
 
       room.resources.unshift(resource);
-      if (room.resources.length > 40) room.resources.length = 40;
+      while (room.resources.length > 40) {
+        const evicted = room.resources.pop();
+        if (evicted && evicted.storedName) {
+          fs.promises.unlink(path.join(UPLOADS_DIR, evicted.storedName)).catch(() => {});
+        }
+      }
 
       broadcastSnapshot(room);
       json(res, 201, { ok: true, resource: serializeResource(resource) });
@@ -5015,7 +5118,12 @@ const server = http.createServer(async (req, res) => {
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store"
     });
-    fs.createReadStream(filePath).pipe(res);
+    const resStream = fs.createReadStream(filePath);
+    resStream.on("error", () => {
+      if (!res.headersSent) json(res, 500, { error: "Failed to read file." });
+      else res.destroy();
+    });
+    resStream.pipe(res);
     return;
   }
 

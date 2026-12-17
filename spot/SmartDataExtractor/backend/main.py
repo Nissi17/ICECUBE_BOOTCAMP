@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
@@ -110,7 +111,29 @@ def _is_valid_admin_token(token: str) -> bool:
     return False
 
 
+def _is_same_origin(origin_or_ref: str, host: str) -> bool:
+    try:
+        parsed = urlparse(origin_or_ref)
+        return parsed.scheme in ("http", "https") and parsed.netloc.lower() == host.lower()
+    except Exception:
+        return False
+
+
 def require_extractor_auth():
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        host = (request.host or "").strip()
+        origin = request.headers.get("Origin")
+        referer = request.headers.get("Referer")
+        if origin is not None and not _is_same_origin(origin, host):
+            return jsonify({"error": "Cross-origin state-changing request rejected."}), 403
+        if origin is None and referer is not None and not _is_same_origin(referer, host):
+            return jsonify({"error": "Cross-origin state-changing request rejected."}), 403
+        has_cookie_only = bool(request.cookies.get("spot_admin_token")) and not (
+            request.headers.get("X-Admin-Token") or request.headers.get("Authorization")
+        )
+        if has_cookie_only and origin is None and referer is None:
+            return jsonify({"error": "Origin header required for cookie-authenticated mutations."}), 403
+
     token = _extract_bearer_or_admin_token()
     if not _is_valid_admin_token(token):
         return jsonify({"error": "Admin authorization required for SmartDataExtractor API."}), 401
@@ -215,8 +238,19 @@ def get_existing_keys() -> tuple[set[str], set[str]]:
     return rolls, users
 
 
+def _prune_old_outputs(max_age_sec: int = 900) -> None:
+    cutoff = time.time() - max_age_sec
+    for p in OUTPUTS_DIR.glob("extracted_*"):
+        try:
+            if p.is_file() and p.stat().st_mtime < cutoff:
+                p.unlink()
+        except OSError:
+            pass
+
+
 def write_outputs(job_id: str, students: list[dict[str, Any]], faculties: list[dict[str, Any]], invalid: list[dict[str, Any]]) -> tuple[str, str]:
     ensure_dirs()
+    _prune_old_outputs()
     json_name = f"extracted_{job_id}.json"
     csv_name = f"extracted_{job_id}.csv"
 

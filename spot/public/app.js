@@ -533,12 +533,78 @@
   const qrUrlText = document.getElementById("qr-url-text");
   const qrRoomCode = document.getElementById("qr-room-code");
 
+  const confirmModal = document.getElementById("confirm-modal");
+  const confirmModalTitle = document.getElementById("confirm-modal-title");
+  const confirmModalMessage = document.getElementById("confirm-modal-message");
+  const confirmModalOk = document.getElementById("confirm-modal-ok");
+  const confirmModalCancel = document.getElementById("confirm-modal-cancel");
+  const confirmModalClose = document.getElementById("confirm-modal-close");
+
   let toastTimer = null;
   function showToast(msg) {
     toastEl.textContent = msg;
     toastEl.classList.remove("hidden");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2800);
+  }
+
+  async function withButtonLock(btnEl, busyText, asyncFn) {
+    if (!btnEl) return asyncFn();
+    if (btnEl.disabled) return;
+    const prevText = btnEl.textContent;
+    btnEl.disabled = true;
+    if (busyText) btnEl.textContent = busyText;
+    try {
+      return await asyncFn();
+    } finally {
+      btnEl.disabled = false;
+      if (busyText) btnEl.textContent = prevText;
+    }
+  }
+
+  function withSubmitLock(formEl, busyText, asyncFn) {
+    const submitBtn = formEl ? formEl.querySelector('button[type="submit"]') : null;
+    return withButtonLock(submitBtn, busyText, asyncFn);
+  }
+
+  function askConfirm({ title = "Confirm Action", message = "Are you sure?", confirmText = "Confirm" } = {}) {
+    if (!confirmModal || !confirmModalOk || !confirmModalCancel) {
+      return Promise.resolve(window.confirm(message));
+    }
+    return new Promise((resolve) => {
+      if (confirmModalTitle) confirmModalTitle.textContent = title;
+      if (confirmModalMessage) confirmModalMessage.textContent = message;
+      confirmModalOk.textContent = confirmText;
+      confirmModal.classList.remove("hidden");
+
+      const prevFocus = document.activeElement;
+      confirmModalCancel.focus();
+
+      const finish = (choice) => {
+        confirmModal.classList.add("hidden");
+        confirmModalOk.removeEventListener("click", onOk);
+        confirmModalCancel.removeEventListener("click", onCancel);
+        if (confirmModalClose) confirmModalClose.removeEventListener("click", onCancel);
+        confirmModal.removeEventListener("click", onBackdrop);
+        document.removeEventListener("keydown", onKey);
+        if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
+        resolve(choice);
+      };
+      const onOk = () => finish(true);
+      const onCancel = () => finish(false);
+      const onBackdrop = (e) => {
+        if (e.target === confirmModal) finish(false);
+      };
+      const onKey = (e) => {
+        if (e.key === "Escape") finish(false);
+      };
+
+      confirmModalOk.addEventListener("click", onOk);
+      confirmModalCancel.addEventListener("click", onCancel);
+      if (confirmModalClose) confirmModalClose.addEventListener("click", onCancel);
+      confirmModal.addEventListener("click", onBackdrop);
+      document.addEventListener("keydown", onKey);
+    });
   }
 
   function esc(str) {
@@ -1107,6 +1173,24 @@
       urgentBanner.classList.add("hidden");
     }
 
+    const savedReplyDrafts = {};
+    if (facDoubtsList) {
+      facDoubtsList.querySelectorAll('[id^="fac-reply-input-"]').forEach((ta) => {
+        const itemId = ta.id.replace("fac-reply-input-", "");
+        const wrap = document.getElementById(`fac-reply-wrap-${itemId}`);
+        const isOpen = Boolean(wrap && !wrap.classList.contains("hidden"));
+        if (isOpen || ta.value) {
+          savedReplyDrafts[itemId] = {
+            open: isOpen,
+            value: ta.value,
+            focused: document.activeElement === ta,
+            selStart: ta.selectionStart,
+            selEnd: ta.selectionEnd
+          };
+        }
+      });
+    }
+
     facMistakesList.innerHTML = allMistakes.length
       ? allMistakes.map(renderFacultyItemCard).join("")
       : `<div class="empty-box">No board mistakes flagged. All clear.</div>`;
@@ -1114,6 +1198,23 @@
     facDoubtsList.innerHTML = allDoubts.length
       ? allDoubts.map(renderFacultyItemCard).join("")
       : `<div class="empty-box">No student doubts yet.</div>`;
+
+    Object.entries(savedReplyDrafts).forEach(([itemId, draft]) => {
+      const wrap = document.getElementById(`fac-reply-wrap-${itemId}`);
+      const ta = document.getElementById(`fac-reply-input-${itemId}`);
+      if (wrap && draft.open) wrap.classList.remove("hidden");
+      if (ta) {
+        if (draft.value) ta.value = draft.value;
+        if (draft.focused) {
+          ta.focus();
+          try {
+            if (typeof draft.selStart === "number" && typeof draft.selEnd === "number") {
+              ta.setSelectionRange(draft.selStart, draft.selEnd);
+            }
+          } catch (_) {}
+        }
+      }
+    });
 
     renderResourcesList(facResourcesList, true);
 
@@ -1806,7 +1907,7 @@
       admDepartmentsList.innerHTML = displayedDepartments.length ? displayedDepartments.map((dep) => {
         const isSel = dep.id === state.selectedDeptId;
         return `
-          <article class="admin-card-item" style="${isSel ? "border-color: var(--sky); background: rgba(56,189,248,0.06);" : ""}">
+          <article class="admin-card-item" style="${isSel ? "border-color: var(--sky-ink); background: var(--sky-bg);" : ""}">
             <div class="admin-card-top">
               <div>
                 <strong>${esc(dep.name)}</strong>${dep.code ? ` · <span class="mono">${esc(dep.code)}</span>` : ""}
@@ -1864,14 +1965,22 @@
 
       admDepartmentsList.querySelectorAll("[data-adm-del-dept]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          try {
-            const res = await apiRequest(`/api/admin/departments/${encodeURIComponent(btn.dataset.admDelDept)}`, "DELETE");
-            state.adminData = res.dashboard;
-            renderAdminDashboard();
-            showToast("Department deleted");
-          } catch (err) {
-            showToast(err.message);
-          }
+          const ok = await askConfirm({
+            title: "Delete Department?",
+            message: "Deleting this department removes its sections and unassigns students. Continue?",
+            confirmText: "Delete Department"
+          });
+          if (!ok) return;
+          await withButtonLock(btn, "Deleting...", async () => {
+            try {
+              const res = await apiRequest(`/api/admin/departments/${encodeURIComponent(btn.dataset.admDelDept)}`, "DELETE");
+              state.adminData = res.dashboard;
+              renderAdminDashboard();
+              showToast("Department deleted");
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
         });
       });
     }
@@ -1905,7 +2014,7 @@
         admSectionsList.innerHTML = deptSections.map((sec) => {
           const isSel = sec.id === state.selectedSectionId;
           return `
-            <article class="admin-card-item" style="${isSel ? "border-color: var(--lav); background: rgba(167,139,250,0.07);" : ""}">
+            <article class="admin-card-item" style="${isSel ? "border-color: var(--lav-ink); background: var(--lav-bg);" : ""}">
               <div class="admin-card-top">
                 <div>
                   <strong>${esc(sec.name)}</strong>${sec.year ? ` · <span class="muted">${esc(sec.year)}</span>` : ""}${sec.semester ? ` · <span class="muted">${esc(sec.semester)}</span>` : ""}${!selectedDept && sec.departmentName ? ` · <span class="muted">${esc(sec.departmentName)}</span>` : ""}
@@ -1966,14 +2075,22 @@
 
         admSectionsList.querySelectorAll("[data-adm-del-sec]").forEach((btn) => {
           btn.addEventListener("click", async () => {
-            try {
-              const res = await apiRequest(`/api/admin/sections/${encodeURIComponent(btn.dataset.admDelSec)}`, "DELETE");
-              state.adminData = res.dashboard;
-              renderAdminDashboard();
-              showToast("Section deleted");
-            } catch (err) {
-              showToast(err.message);
-            }
+            const ok = await askConfirm({
+              title: "Delete Section?",
+              message: "Students in this section will be unassigned from the section. Continue?",
+              confirmText: "Delete Section"
+            });
+            if (!ok) return;
+            await withButtonLock(btn, "Deleting...", async () => {
+              try {
+                const res = await apiRequest(`/api/admin/sections/${encodeURIComponent(btn.dataset.admDelSec)}`, "DELETE");
+                state.adminData = res.dashboard;
+                renderAdminDashboard();
+                showToast("Section deleted");
+              } catch (err) {
+                showToast(err.message);
+              }
+            });
           });
         });
       }
@@ -2303,13 +2420,21 @@
 
     admClassesList.querySelectorAll("[data-adm-del-cls]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        try {
-          await apiRequest(`/api/admin/classes/${encodeURIComponent(btn.dataset.admDelCls)}`, "DELETE");
-          await loadAdminDashboard();
-          showToast("Session removed");
-        } catch (err) {
-          showToast(err.message);
-        }
+        const ok = await askConfirm({
+          title: "Delete Session?",
+          message: `Close and remove room ${btn.dataset.admDelCls}? Connected students will be disconnected.`,
+          confirmText: "Delete Session"
+        });
+        if (!ok) return;
+        await withButtonLock(btn, "Deleting...", async () => {
+          try {
+            await apiRequest(`/api/admin/classes/${encodeURIComponent(btn.dataset.admDelCls)}`, "DELETE");
+            await loadAdminDashboard();
+            showToast("Session removed");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
       });
     });
 
@@ -2345,13 +2470,21 @@
 
     admFacultiesList.querySelectorAll("[data-adm-del-fac]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        try {
-          await apiRequest(`/api/admin/faculties/${encodeURIComponent(btn.dataset.admDelFac)}`, "DELETE");
-          await loadAdminDashboard();
-          showToast("Faculty removed");
-        } catch (err) {
-          showToast(err.message);
-        }
+        const ok = await askConfirm({
+          title: "Remove Faculty?",
+          message: "Remove this faculty account? They will lose access to their podium rooms.",
+          confirmText: "Remove Faculty"
+        });
+        if (!ok) return;
+        await withButtonLock(btn, "Removing...", async () => {
+          try {
+            await apiRequest(`/api/admin/faculties/${encodeURIComponent(btn.dataset.admDelFac)}`, "DELETE");
+            await loadAdminDashboard();
+            showToast("Faculty removed");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
       });
     });
 
@@ -2450,30 +2583,46 @@
 
     admStudentsList.querySelectorAll("[data-adm-del-stu]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        try {
-          const res = await apiRequest(`/api/admin/students/${encodeURIComponent(btn.dataset.admDelStu)}`, "DELETE");
-          if (res && res.dashboard) {
-            state.adminData = res.dashboard;
-            renderAdminDashboard();
-          } else {
-            await loadAdminDashboard();
+        const ok = await askConfirm({
+          title: "Delete Student?",
+          message: "Permanently delete this student account from the database?",
+          confirmText: "Delete Student"
+        });
+        if (!ok) return;
+        await withButtonLock(btn, "Deleting...", async () => {
+          try {
+            const res = await apiRequest(`/api/admin/students/${encodeURIComponent(btn.dataset.admDelStu)}`, "DELETE");
+            if (res && res.dashboard) {
+              state.adminData = res.dashboard;
+              renderAdminDashboard();
+            } else {
+              await loadAdminDashboard();
+            }
+            showToast("Student deleted from database");
+          } catch (err) {
+            showToast(err.message);
           }
-          showToast("Student deleted from database");
-        } catch (err) {
-          showToast(err.message);
-        }
+        });
       });
     });
 
     admAdminsList.querySelectorAll("[data-adm-del-admin]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        try {
-          await apiRequest(`/api/admin/admins/${encodeURIComponent(btn.dataset.admDelAdmin)}`, "DELETE");
-          await loadAdminDashboard();
-          showToast("Admin removed");
-        } catch (err) {
-          showToast(err.message);
-        }
+        const ok = await askConfirm({
+          title: "Remove Admin?",
+          message: "Revoke admin access for this account?",
+          confirmText: "Remove Admin"
+        });
+        if (!ok) return;
+        await withButtonLock(btn, "Removing...", async () => {
+          try {
+            await apiRequest(`/api/admin/admins/${encodeURIComponent(btn.dataset.admDelAdmin)}`, "DELETE");
+            await loadAdminDashboard();
+            showToast("Admin removed");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
       });
     });
 
@@ -2591,14 +2740,22 @@
 
     admSubjectsList.querySelectorAll("[data-adm-del-sub]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        try {
-          const res = await apiRequest(`/api/admin/subjects/${encodeURIComponent(btn.dataset.admDelSub)}`, "DELETE");
-          state.adminData = res.dashboard;
-          renderAdminDashboard();
-          showToast("Subject deleted");
-        } catch (err) {
-          showToast(err.message);
-        }
+        const ok = await askConfirm({
+          title: "Delete Subject?",
+          message: "Remove this subject from the campus list?",
+          confirmText: "Delete Subject"
+        });
+        if (!ok) return;
+        await withButtonLock(btn, "Deleting...", async () => {
+          try {
+            const res = await apiRequest(`/api/admin/subjects/${encodeURIComponent(btn.dataset.admDelSub)}`, "DELETE");
+            state.adminData = res.dashboard;
+            renderAdminDashboard();
+            showToast("Subject deleted");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
       });
     });
   }
@@ -3731,35 +3888,37 @@
     studentLoginError.classList.add("hidden");
     const username = studentLoginUser.value.trim();
     const password = studentLoginPass.value;
-    try {
-      const res = await apiPost("/api/student/login", { username, password });
-      resetClientRoleState();
-      state.role = "student";
-      state.studentToken = res.token;
-      state.studentUser = res.student || { rollNo: res.rollNo };
-      state.rollNo = res.rollNo;
-      state.roomCode = res.roomCode || "";
-      state.className = res.className || "";
-      saveTabSession({
-        role: "student",
-        token: res.token,
-        userId: res.student?.id || "",
-        rollNo: res.rollNo,
-        roomCode: state.roomCode
-      });
-      studentLoginPass.value = "";
-      showScreen("student");
-      if (res.roomCode) {
-        connectStream(res.roomCode);
-        await refreshServerInfo(res.roomCode).catch(() => {});
-      } else {
-        await refreshServerInfo().catch(() => {});
+    await withSubmitLock(studentLoginForm, "Logging in...", async () => {
+      try {
+        const res = await apiPost("/api/student/login", { username, password });
+        resetClientRoleState();
+        state.role = "student";
+        state.studentToken = res.token;
+        state.studentUser = res.student || { rollNo: res.rollNo };
+        state.rollNo = res.rollNo;
+        state.roomCode = res.roomCode || "";
+        state.className = res.className || "";
+        saveTabSession({
+          role: "student",
+          token: res.token,
+          userId: res.student?.id || "",
+          rollNo: res.rollNo,
+          roomCode: state.roomCode
+        });
+        studentLoginPass.value = "";
+        showScreen("student");
+        if (res.roomCode) {
+          connectStream(res.roomCode);
+          await refreshServerInfo(res.roomCode).catch(() => {});
+        } else {
+          await refreshServerInfo().catch(() => {});
+        }
+        renderWorkspace();
+      } catch (err) {
+        studentLoginError.textContent = err.message;
+        studentLoginError.classList.remove("hidden");
       }
-      renderWorkspace();
-    } catch (err) {
-      studentLoginError.textContent = err.message;
-      studentLoginError.classList.remove("hidden");
-    }
+    });
   });
 
   if (studentForgotForm) {
@@ -3767,26 +3926,28 @@
       e.preventDefault();
       if (studentForgotError) studentForgotError.classList.add("hidden");
       if (studentForgotSuccess) studentForgotSuccess.classList.add("hidden");
-      try {
-        const res = await apiPost("/api/student/forgot-password", {
-          rollNo: studentForgotRoll.value.trim(),
-          username: studentForgotUser.value.trim(),
-          note: studentForgotNote ? studentForgotNote.value.trim() : ""
-        });
-        studentForgotRoll.value = "";
-        studentForgotUser.value = "";
-        if (studentForgotNote) studentForgotNote.value = "";
-        if (studentForgotSuccess) {
-          studentForgotSuccess.textContent = res.message || "Admin has been notified to reset your password.";
-          studentForgotSuccess.classList.remove("hidden");
+      await withSubmitLock(studentForgotForm, "Sending Request...", async () => {
+        try {
+          const res = await apiPost("/api/student/forgot-password", {
+            rollNo: studentForgotRoll.value.trim(),
+            username: studentForgotUser.value.trim(),
+            note: studentForgotNote ? studentForgotNote.value.trim() : ""
+          });
+          studentForgotRoll.value = "";
+          studentForgotUser.value = "";
+          if (studentForgotNote) studentForgotNote.value = "";
+          if (studentForgotSuccess) {
+            studentForgotSuccess.textContent = res.message || "Admin has been notified to reset your password.";
+            studentForgotSuccess.classList.remove("hidden");
+          }
+          showToast("Admin notified of password reset request");
+        } catch (err) {
+          if (studentForgotError) {
+            studentForgotError.textContent = err.message;
+            studentForgotError.classList.remove("hidden");
+          }
         }
-        showToast("Admin notified of password reset request");
-      } catch (err) {
-        if (studentForgotError) {
-          studentForgotError.textContent = err.message;
-          studentForgotError.classList.remove("hidden");
-        }
-      }
+      });
     });
   }
 
@@ -3797,36 +3958,38 @@
     const rollNo = studentSignupRoll.value.trim().toUpperCase();
     const username = studentSignupUser.value.trim();
     const password = studentSignupPass.value;
-    try {
-      const res = await apiPost("/api/student/signup", { name, rollNo, username, password });
-      resetClientRoleState();
-      state.role = "student";
-      state.studentToken = res.token;
-      state.studentUser = res.student || { rollNo: res.rollNo, name };
-      state.rollNo = res.rollNo;
-      state.roomCode = res.roomCode || "";
-      state.className = res.className || "";
-      saveTabSession({
-        role: "student",
-        token: res.token,
-        userId: res.student?.id || "",
-        rollNo: res.rollNo,
-        roomCode: state.roomCode
-      });
-      studentSignupPass.value = "";
-      showScreen("student");
-      if (res.roomCode) {
-        connectStream(res.roomCode);
-        await refreshServerInfo(res.roomCode).catch(() => {});
-      } else {
-        await refreshServerInfo().catch(() => {});
+    await withSubmitLock(studentSignupForm, "Creating Account...", async () => {
+      try {
+        const res = await apiPost("/api/student/signup", { name, rollNo, username, password });
+        resetClientRoleState();
+        state.role = "student";
+        state.studentToken = res.token;
+        state.studentUser = res.student || { rollNo: res.rollNo, name };
+        state.rollNo = res.rollNo;
+        state.roomCode = res.roomCode || "";
+        state.className = res.className || "";
+        saveTabSession({
+          role: "student",
+          token: res.token,
+          userId: res.student?.id || "",
+          rollNo: res.rollNo,
+          roomCode: state.roomCode
+        });
+        studentSignupPass.value = "";
+        showScreen("student");
+        if (res.roomCode) {
+          connectStream(res.roomCode);
+          await refreshServerInfo(res.roomCode).catch(() => {});
+        } else {
+          await refreshServerInfo().catch(() => {});
+        }
+        renderWorkspace();
+        showToast("Student account registered — join a room to start");
+      } catch (err) {
+        studentSignupError.textContent = err.message;
+        studentSignupError.classList.remove("hidden");
       }
-      renderWorkspace();
-      showToast("Student account registered — join a room to start");
-    } catch (err) {
-      studentSignupError.textContent = err.message;
-      studentSignupError.classList.remove("hidden");
-    }
+    });
   });
 
   facultyAuthForm.addEventListener("submit", async (e) => {
@@ -3834,157 +3997,163 @@
     facultyAuthError.classList.add("hidden");
     const username = facultyUserInput.value.trim();
     const password = facultyPassInput.value;
-    try {
-      const res = await apiPost("/api/faculty/auth", { username, password });
-      resetClientRoleState();
-      state.role = "faculty";
-      state.facultyToken = res.token;
-      state.facultyUser = res.faculty || { name: res.facultyName || "" };
-      state.facultyName = res.facultyName || "";
-      state.facultyRooms = Array.isArray(res.rooms) ? res.rooms : [];
-      state.facultyLogs = Array.isArray(res.logs) ? res.logs : [];
-      state.roomCode = res.roomCode || "";
-      state.className = res.className || "";
-      saveTabSession({
-        role: "faculty",
-        token: res.token,
-        userId: res.faculty?.id || "",
-        roomCode: state.roomCode
-      });
-      facultyPassInput.value = "";
-      showScreen("faculty");
-      if (res.roomCode) {
-        connectStream(res.roomCode);
-        await refreshServerInfo(res.roomCode).catch(() => {});
-      } else {
-        await refreshServerInfo().catch(() => {});
+    await withSubmitLock(facultyAuthForm, "Logging in...", async () => {
+      try {
+        const res = await apiPost("/api/faculty/auth", { username, password });
+        resetClientRoleState();
+        state.role = "faculty";
+        state.facultyToken = res.token;
+        state.facultyUser = res.faculty || { name: res.facultyName || "" };
+        state.facultyName = res.facultyName || "";
+        state.facultyRooms = Array.isArray(res.rooms) ? res.rooms : [];
+        state.facultyLogs = Array.isArray(res.logs) ? res.logs : [];
+        state.roomCode = res.roomCode || "";
+        state.className = res.className || "";
+        saveTabSession({
+          role: "faculty",
+          token: res.token,
+          userId: res.faculty?.id || "",
+          roomCode: state.roomCode
+        });
+        facultyPassInput.value = "";
+        showScreen("faculty");
+        if (res.roomCode) {
+          connectStream(res.roomCode);
+          await refreshServerInfo(res.roomCode).catch(() => {});
+        } else {
+          await refreshServerInfo().catch(() => {});
+        }
+        renderWorkspace();
+      } catch (err) {
+        facultyAuthError.textContent = err.message;
+        facultyAuthError.classList.remove("hidden");
       }
-      renderWorkspace();
-    } catch (err) {
-      facultyAuthError.textContent = err.message;
-      facultyAuthError.classList.remove("hidden");
-    }
+    });
   });
 
   adminLoginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     adminLoginError.classList.add("hidden");
-    try {
-      const res = await apiPost("/api/admin/login", {
-        username: adminLoginUser.value.trim(),
-        password: adminLoginPass.value
-      });
-      resetClientRoleState();
-      state.role = "admin";
-      state.adminToken = res.token;
-      state.adminUser = res.admin;
-      state.adminTab = "classes";
-      state.adminViewMode = "main";
-      state.selectedDeptId = "";
-      state.selectedSectionId = "";
-      state.studentFilterMode = "all";
-      state.selectedFacDeptId = "";
-      state.facultyFilterMode = "all";
-      state.studentSearchQuery = "";
-      state.studentSearchDept = "";
-      state.studentSearchYear = "";
-      state.studentSearchSemester = "";
-      state.studentSearchSec = "";
-      state.studentSearchPanelOpen = false;
-      state.studentPasswordPanelOpen = false;
-      state.studentCreatePanelOpen = false;
-      state.facultySearchQuery = "";
-      state.facultySearchDept = "";
-      state.facultySearchSubject = "";
-      state.facultySearchSemester = "";
-      state.deptInfoSearchQuery = "";
-      state.subjectSearchQuery = "";
-      state.deptInfoCreateOpen = false;
-      state.adminInfoCreateOpen = false;
-      if (admStuSearch) admStuSearch.value = "";
-      if (admStuSearchDept) admStuSearchDept.value = "";
-      if (admStuSearchYear) admStuSearchYear.value = "";
-      if (admStuSearchSemester) admStuSearchSemester.value = "";
-      if (admStuSearchSec) admStuSearchSec.value = "";
-      if (admFacSearch) admFacSearch.value = "";
-      if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchSubject) admFacSearchSubject.value = "";
-      if (admFacSearchSemester) admFacSearchSemester.value = "";
-      saveTabSession({
-        role: "admin",
-        token: res.token,
-        userId: res.admin?.id || ""
-      });
-      adminLoginPass.value = "";
-      showScreen("admin");
-      await loadAdminDashboard();
-      renderWorkspace();
-    } catch (err) {
-      adminLoginError.textContent = err.message;
-      adminLoginError.classList.remove("hidden");
-    }
+    await withSubmitLock(adminLoginForm, "Logging in...", async () => {
+      try {
+        const res = await apiPost("/api/admin/login", {
+          username: adminLoginUser.value.trim(),
+          password: adminLoginPass.value
+        });
+        resetClientRoleState();
+        state.role = "admin";
+        state.adminToken = res.token;
+        state.adminUser = res.admin;
+        state.adminTab = "classes";
+        state.adminViewMode = "main";
+        state.selectedDeptId = "";
+        state.selectedSectionId = "";
+        state.studentFilterMode = "all";
+        state.selectedFacDeptId = "";
+        state.facultyFilterMode = "all";
+        state.studentSearchQuery = "";
+        state.studentSearchDept = "";
+        state.studentSearchYear = "";
+        state.studentSearchSemester = "";
+        state.studentSearchSec = "";
+        state.studentSearchPanelOpen = false;
+        state.studentPasswordPanelOpen = false;
+        state.studentCreatePanelOpen = false;
+        state.facultySearchQuery = "";
+        state.facultySearchDept = "";
+        state.facultySearchSubject = "";
+        state.facultySearchSemester = "";
+        state.deptInfoSearchQuery = "";
+        state.subjectSearchQuery = "";
+        state.deptInfoCreateOpen = false;
+        state.adminInfoCreateOpen = false;
+        if (admStuSearch) admStuSearch.value = "";
+        if (admStuSearchDept) admStuSearchDept.value = "";
+        if (admStuSearchYear) admStuSearchYear.value = "";
+        if (admStuSearchSemester) admStuSearchSemester.value = "";
+        if (admStuSearchSec) admStuSearchSec.value = "";
+        if (admFacSearch) admFacSearch.value = "";
+        if (admFacSearchDept) admFacSearchDept.value = "";
+        if (admFacSearchSubject) admFacSearchSubject.value = "";
+        if (admFacSearchSemester) admFacSearchSemester.value = "";
+        saveTabSession({
+          role: "admin",
+          token: res.token,
+          userId: res.admin?.id || ""
+        });
+        adminLoginPass.value = "";
+        showScreen("admin");
+        await loadAdminDashboard();
+        renderWorkspace();
+      } catch (err) {
+        adminLoginError.textContent = err.message;
+        adminLoginError.classList.remove("hidden");
+      }
+    });
   });
 
   adminSignupForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     adminSignupError.classList.add("hidden");
-    try {
-      const res = await apiPost("/api/admin/signup", {
-        name: adminSignupName.value.trim(),
-        username: adminSignupUser.value.trim(),
-        password: adminSignupPass.value,
-        setupKey: adminSignupSetupKey ? adminSignupSetupKey.value.trim() : ""
-      });
-      resetClientRoleState();
-      state.role = "admin";
-      state.adminToken = res.token;
-      state.adminUser = res.admin;
-      state.adminTab = "classes";
-      state.adminViewMode = "main";
-      state.selectedDeptId = "";
-      state.selectedSectionId = "";
-      state.studentFilterMode = "all";
-      state.selectedFacDeptId = "";
-      state.facultyFilterMode = "all";
-      state.studentSearchQuery = "";
-      state.studentSearchDept = "";
-      state.studentSearchYear = "";
-      state.studentSearchSemester = "";
-      state.studentSearchSec = "";
-      state.studentSearchPanelOpen = false;
-      state.studentPasswordPanelOpen = false;
-      state.studentCreatePanelOpen = false;
-      state.facultySearchQuery = "";
-      state.facultySearchDept = "";
-      state.facultySearchSubject = "";
-      state.facultySearchSemester = "";
-      state.deptInfoSearchQuery = "";
-      state.subjectSearchQuery = "";
-      state.deptInfoCreateOpen = false;
-      state.adminInfoCreateOpen = false;
-      if (admStuSearch) admStuSearch.value = "";
-      if (admStuSearchDept) admStuSearchDept.value = "";
-      if (admStuSearchYear) admStuSearchYear.value = "";
-      if (admStuSearchSemester) admStuSearchSemester.value = "";
-      if (admStuSearchSec) admStuSearchSec.value = "";
-      if (admFacSearch) admFacSearch.value = "";
-      if (admFacSearchDept) admFacSearchDept.value = "";
-      if (admFacSearchSubject) admFacSearchSubject.value = "";
-      if (admFacSearchSemester) admFacSearchSemester.value = "";
-      saveTabSession({
-        role: "admin",
-        token: res.token,
-        userId: res.admin?.id || ""
-      });
-      adminSignupPass.value = "";
-      showScreen("admin");
-      await loadAdminDashboard();
-      renderWorkspace();
-      showToast("Admin account created");
-    } catch (err) {
-      adminSignupError.textContent = err.message;
-      adminSignupError.classList.remove("hidden");
-    }
+    await withSubmitLock(adminSignupForm, "Creating Admin...", async () => {
+      try {
+        const res = await apiPost("/api/admin/signup", {
+          name: adminSignupName.value.trim(),
+          username: adminSignupUser.value.trim(),
+          password: adminSignupPass.value,
+          setupKey: adminSignupSetupKey ? adminSignupSetupKey.value.trim() : ""
+        });
+        resetClientRoleState();
+        state.role = "admin";
+        state.adminToken = res.token;
+        state.adminUser = res.admin;
+        state.adminTab = "classes";
+        state.adminViewMode = "main";
+        state.selectedDeptId = "";
+        state.selectedSectionId = "";
+        state.studentFilterMode = "all";
+        state.selectedFacDeptId = "";
+        state.facultyFilterMode = "all";
+        state.studentSearchQuery = "";
+        state.studentSearchDept = "";
+        state.studentSearchYear = "";
+        state.studentSearchSemester = "";
+        state.studentSearchSec = "";
+        state.studentSearchPanelOpen = false;
+        state.studentPasswordPanelOpen = false;
+        state.studentCreatePanelOpen = false;
+        state.facultySearchQuery = "";
+        state.facultySearchDept = "";
+        state.facultySearchSubject = "";
+        state.facultySearchSemester = "";
+        state.deptInfoSearchQuery = "";
+        state.subjectSearchQuery = "";
+        state.deptInfoCreateOpen = false;
+        state.adminInfoCreateOpen = false;
+        if (admStuSearch) admStuSearch.value = "";
+        if (admStuSearchDept) admStuSearchDept.value = "";
+        if (admStuSearchYear) admStuSearchYear.value = "";
+        if (admStuSearchSemester) admStuSearchSemester.value = "";
+        if (admStuSearchSec) admStuSearchSec.value = "";
+        if (admFacSearch) admFacSearch.value = "";
+        if (admFacSearchDept) admFacSearchDept.value = "";
+        if (admFacSearchSubject) admFacSearchSubject.value = "";
+        if (admFacSearchSemester) admFacSearchSemester.value = "";
+        saveTabSession({
+          role: "admin",
+          token: res.token,
+          userId: res.admin?.id || ""
+        });
+        adminSignupPass.value = "";
+        showScreen("admin");
+        await loadAdminDashboard();
+        renderWorkspace();
+        showToast("Admin account created");
+      } catch (err) {
+        adminSignupError.textContent = err.message;
+        adminSignupError.classList.remove("hidden");
+      }
+    });
   });
 
   async function performLogout() {
@@ -4020,8 +4189,14 @@
 
   if (topbarBrand) {
     topbarBrand.style.cursor = "pointer";
-    topbarBrand.title = "Log out and return to Spot Home";
-    topbarBrand.addEventListener("click", performLogout);
+    topbarBrand.title = "Return to workspace home";
+    topbarBrand.addEventListener("click", () => {
+      if (state.role === "admin") {
+        setAdminViewMode("main");
+        setActiveAdminTab("classes");
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
   }
 
   if (reviewModalClose) {
@@ -4304,15 +4479,23 @@
   btnPauseDoubts.addEventListener("click", () => facultyControl("toggle_pause_doubts"));
   btnClearResolved.addEventListener("click", () => facultyControl("clear_resolved"));
   if (btnCleanRoom) {
-    btnCleanRoom.addEventListener("click", () => {
-      if (window.confirm(`Clean all alerts, doubts, files, quiz, and reviews in room ${state.roomCode}?`)) {
-        facultyControl("clean_room");
-      }
+    btnCleanRoom.addEventListener("click", async () => {
+      const ok = await askConfirm({
+        title: `Clean Room ${state.roomCode}?`,
+        message: `Clean all alerts, doubts, files, quiz, and reviews in room ${state.roomCode}?`,
+        confirmText: "Clean Room"
+      });
+      if (ok) facultyControl("clean_room");
     });
   }
-  btnReviewToggle.addEventListener("click", () => {
+  btnReviewToggle.addEventListener("click", async () => {
     if (state.classEnded) return;
-    facultyControl("end_class");
+    const ok = await askConfirm({
+      title: "End Class Session?",
+      message: "This ends the live session for students, opens quick class rating, and prepares AI answers for unresolved doubts.",
+      confirmText: "End Class"
+    });
+    if (ok) facultyControl("end_class");
   });
   btnNewRoom.addEventListener("click", () => facultyControl("new_room"));
   btnQuickRectify.addEventListener("click", () => {
@@ -4346,22 +4529,24 @@
 
   admClassForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    try {
-      const res = await apiPost("/api/admin/classes", {
-        name: admClsName.value.trim(),
-        facultyId: admClsFaculty.value,
-        roomCode: admClsRoom.value.trim()
-      });
-      if (admClsSubjectSelect) admClsSubjectSelect.value = "";
-      admClsName.value = "";
-      admClsRoom.value = "";
-      state.adminData = res.dashboard;
-      state.defaultRoomCode = res.classSession.roomCode;
-      renderAdminDashboard();
-      showToast(`Session ${res.classSession.roomCode} created`);
-    } catch (err) {
-      showToast(err.message);
-    }
+    await withSubmitLock(admClassForm, "Creating Session...", async () => {
+      try {
+        const res = await apiPost("/api/admin/classes", {
+          name: admClsName.value.trim(),
+          facultyId: admClsFaculty.value,
+          roomCode: admClsRoom.value.trim()
+        });
+        if (admClsSubjectSelect) admClsSubjectSelect.value = "";
+        admClsName.value = "";
+        admClsRoom.value = "";
+        state.adminData = res.dashboard;
+        state.defaultRoomCode = res.classSession.roomCode;
+        renderAdminDashboard();
+        showToast(`Session ${res.classSession.roomCode} created`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
   });
 
   async function submitDepartmentCreation({ nameInput, codeInput, onCreated }) {
@@ -4401,13 +4586,13 @@
   if (admDeptInfoCreateForm) {
     admDeptInfoCreateForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      await submitDepartmentCreation({
+      await withSubmitLock(admDeptInfoCreateForm, "Creating...", () => submitDepartmentCreation({
         nameInput: admDeptInfoNameInput,
         codeInput: admDeptInfoCodeInput,
         onCreated: () => {
           if (admDeptInfoNameInput) admDeptInfoNameInput.focus();
         }
-      });
+      }));
     });
   }
 
@@ -4533,21 +4718,23 @@
   if (admSubjectForm) {
     admSubjectForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const res = await apiPost("/api/admin/subjects", {
-          name: admSubjectNameInput ? admSubjectNameInput.value.trim() : "",
-          code: admSubjectCodeInput ? admSubjectCodeInput.value.trim() : "",
-          departmentId: admSubjectDeptSelect ? admSubjectDeptSelect.value : ""
-        });
-        if (admSubjectNameInput) admSubjectNameInput.value = "";
-        if (admSubjectCodeInput) admSubjectCodeInput.value = "";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(`Subject ${res.subject.name} added`);
-        if (admSubjectNameInput) admSubjectNameInput.focus();
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withSubmitLock(admSubjectForm, "Adding...", async () => {
+        try {
+          const res = await apiPost("/api/admin/subjects", {
+            name: admSubjectNameInput ? admSubjectNameInput.value.trim() : "",
+            code: admSubjectCodeInput ? admSubjectCodeInput.value.trim() : "",
+            departmentId: admSubjectDeptSelect ? admSubjectDeptSelect.value : ""
+          });
+          if (admSubjectNameInput) admSubjectNameInput.value = "";
+          if (admSubjectCodeInput) admSubjectCodeInput.value = "";
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast(`Subject ${res.subject.name} added`);
+          if (admSubjectNameInput) admSubjectNameInput.focus();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
   }
 
@@ -4655,35 +4842,37 @@
   if (admInfoFacultyForm) {
     admInfoFacultyForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const chosenDeptId = admInfoFacDeptSelect ? admInfoFacDeptSelect.value : "";
-        const res = await apiPost("/api/admin/faculties", {
-          name: admInfoFacName ? admInfoFacName.value.trim() : "",
-          departmentId: chosenDeptId || state.selectedFacDeptId || "",
-          subjects: admInfoFacSubjects ? admInfoFacSubjects.value.trim() : "",
-          semester: admInfoFacSemester ? admInfoFacSemester.value.trim() : "",
-          username: admInfoFacUser ? admInfoFacUser.value.trim() : "",
-          password: admInfoFacPass ? admInfoFacPass.value : ""
-        });
-        if (admInfoFacName) admInfoFacName.value = "";
-        if (admInfoFacDeptSelect) admInfoFacDeptSelect.value = state.selectedFacDeptId || "";
-        if (admInfoFacSubjects) admInfoFacSubjects.value = "";
-        if (admInfoFacSemester) admInfoFacSemester.value = "";
-        if (admInfoFacUser) admInfoFacUser.value = "";
-        if (admInfoFacPass) admInfoFacPass.value = "";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(`Added faculty ${res.faculty.name}`);
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withSubmitLock(admInfoFacultyForm, "Creating Faculty...", async () => {
+        try {
+          const chosenDeptId = admInfoFacDeptSelect ? admInfoFacDeptSelect.value : "";
+          const res = await apiPost("/api/admin/faculties", {
+            name: admInfoFacName ? admInfoFacName.value.trim() : "",
+            departmentId: chosenDeptId || state.selectedFacDeptId || "",
+            subjects: admInfoFacSubjects ? admInfoFacSubjects.value.trim() : "",
+            semester: admInfoFacSemester ? admInfoFacSemester.value.trim() : "",
+            username: admInfoFacUser ? admInfoFacUser.value.trim() : "",
+            password: admInfoFacPass ? admInfoFacPass.value : ""
+          });
+          if (admInfoFacName) admInfoFacName.value = "";
+          if (admInfoFacDeptSelect) admInfoFacDeptSelect.value = state.selectedFacDeptId || "";
+          if (admInfoFacSubjects) admInfoFacSubjects.value = "";
+          if (admInfoFacSemester) admInfoFacSemester.value = "";
+          if (admInfoFacUser) admInfoFacUser.value = "";
+          if (admInfoFacPass) admInfoFacPass.value = "";
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast(`Added faculty ${res.faculty.name}`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
   }
 
   if (admDeptForm) {
     admDeptForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      await submitDepartmentCreation({
+      await withSubmitLock(admDeptForm, "Adding...", () => submitDepartmentCreation({
         nameInput: admDeptNameInput,
         codeInput: admDeptCodeInput,
         onCreated: (res) => {
@@ -4691,7 +4880,7 @@
           state.selectedSectionId = "";
           state.studentFilterMode = "all";
         }
-      });
+      }));
     });
   }
 
@@ -4702,24 +4891,26 @@
         showToast("Select a department first");
         return;
       }
-      try {
-        const res = await apiPost("/api/admin/sections", {
-          departmentId: state.selectedDeptId,
-          name: admSecNameInput ? admSecNameInput.value.trim() : "",
-          year: admSecYearInput ? admSecYearInput.value.trim() : "",
-          semester: admSecSemesterInput ? admSecSemesterInput.value.trim() : ""
-        });
-        if (admSecNameInput) admSecNameInput.value = "";
-        if (admSecYearInput) admSecYearInput.value = "";
-        if (admSecSemesterInput) admSecSemesterInput.value = "";
-        state.selectedSectionId = res.section ? res.section.id : "";
-        state.studentFilterMode = "section";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(`Section ${res.section.name} added`);
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withSubmitLock(admSectionForm, "Adding...", async () => {
+        try {
+          const res = await apiPost("/api/admin/sections", {
+            departmentId: state.selectedDeptId,
+            name: admSecNameInput ? admSecNameInput.value.trim() : "",
+            year: admSecYearInput ? admSecYearInput.value.trim() : "",
+            semester: admSecSemesterInput ? admSecSemesterInput.value.trim() : ""
+          });
+          if (admSecNameInput) admSecNameInput.value = "";
+          if (admSecYearInput) admSecYearInput.value = "";
+          if (admSecSemesterInput) admSecSemesterInput.value = "";
+          state.selectedSectionId = res.section ? res.section.id : "";
+          state.studentFilterMode = "section";
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast(`Section ${res.section.name} added`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
   }
 
@@ -4731,14 +4922,16 @@
         return;
       }
       const semester = admSecActiveSemester ? admSecActiveSemester.value.trim() : "";
-      try {
-        const res = await apiRequest(`/api/admin/sections/${encodeURIComponent(state.selectedSectionId)}`, "PUT", { semester });
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(res.section.semester ? `Updated section & students to ${res.section.semester}` : "Cleared semester for section & students");
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withSubmitLock(admSecSemesterForm, "Updating...", async () => {
+        try {
+          const res = await apiRequest(`/api/admin/sections/${encodeURIComponent(state.selectedSectionId)}`, "PUT", { semester });
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast(res.section.semester ? `Updated section & students to ${res.section.semester}` : "Cleared semester for section & students");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
   }
 
@@ -4761,30 +4954,32 @@
   if (admCreateStuForm) {
     admCreateStuForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const res = await apiPost("/api/admin/students", {
-          rollNo: admCreateStuRoll ? admCreateStuRoll.value.trim() : "",
-          name: admCreateStuName ? admCreateStuName.value.trim() : "",
-          username: admCreateStuUser ? admCreateStuUser.value.trim() : "",
-          password: admCreateStuPass ? admCreateStuPass.value : "",
-          year: admCreateStuYear ? admCreateStuYear.value.trim() : "",
-          semester: admCreateStuSemester ? admCreateStuSemester.value.trim() : "",
-          departmentId: admCreateStuDept ? admCreateStuDept.value : "",
-          sectionId: admCreateStuSec ? admCreateStuSec.value : ""
-        });
-        if (admCreateStuRoll) admCreateStuRoll.value = "";
-        if (admCreateStuName) admCreateStuName.value = "";
-        if (admCreateStuUser) admCreateStuUser.value = "";
-        if (admCreateStuPass) admCreateStuPass.value = "";
-        if (admCreateStuYear) admCreateStuYear.value = "";
-        if (admCreateStuSemester) admCreateStuSemester.value = "";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast(`Student ${res.student.rollNo} created`);
-        if (admCreateStuRoll) admCreateStuRoll.focus();
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withSubmitLock(admCreateStuForm, "Creating Student...", async () => {
+        try {
+          const res = await apiPost("/api/admin/students", {
+            rollNo: admCreateStuRoll ? admCreateStuRoll.value.trim() : "",
+            name: admCreateStuName ? admCreateStuName.value.trim() : "",
+            username: admCreateStuUser ? admCreateStuUser.value.trim() : "",
+            password: admCreateStuPass ? admCreateStuPass.value : "",
+            year: admCreateStuYear ? admCreateStuYear.value.trim() : "",
+            semester: admCreateStuSemester ? admCreateStuSemester.value.trim() : "",
+            departmentId: admCreateStuDept ? admCreateStuDept.value : "",
+            sectionId: admCreateStuSec ? admCreateStuSec.value : ""
+          });
+          if (admCreateStuRoll) admCreateStuRoll.value = "";
+          if (admCreateStuName) admCreateStuName.value = "";
+          if (admCreateStuUser) admCreateStuUser.value = "";
+          if (admCreateStuPass) admCreateStuPass.value = "";
+          if (admCreateStuYear) admCreateStuYear.value = "";
+          if (admCreateStuSemester) admCreateStuSemester.value = "";
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast(`Student ${res.student.rollNo} created`);
+          if (admCreateStuRoll) admCreateStuRoll.focus();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
   }
 
@@ -4906,7 +5101,7 @@
       const isFaculty = r.entity_type === "faculty";
       const hasErr = Array.isArray(r.errors) && r.errors.length > 0;
       return `
-        <article class="admin-card-item" data-ext-row="${idx}" style="${hasErr ? "border-color: var(--peach); background: rgba(251,146,60,0.06);" : ""}">
+        <article class="admin-card-item" data-ext-row="${idx}" style="${hasErr ? "border-color: var(--peach-border); background: var(--peach-bg);" : ""}">
           <div class="admin-card-top" style="margin-bottom:8px;">
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               <select data-ext-field="entity_type" style="width:120px;">
@@ -5176,7 +5371,7 @@
   if (admInfoCreateAdminForm) {
     admInfoCreateAdminForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      await submitCreateAdmin({
+      await withSubmitLock(admInfoCreateAdminForm, "Creating...", () => submitCreateAdmin({
         nameInput: admInfoNewName,
         collegeInput: admInfoNewCollege,
         userInput: admInfoNewUser,
@@ -5184,18 +5379,18 @@
         onCreated: () => {
           state.adminInfoCreateOpen = false;
         }
-      });
+      }));
     });
   }
 
   admAssignForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    await submitCreateAdmin({
+    await withSubmitLock(admAssignForm, "Adding...", () => submitCreateAdmin({
       nameInput: admNewName,
       collegeInput: admNewCollege,
       userInput: admNewUser,
       passInput: admNewPass
-    });
+    }));
   });
 
   if (admChangeStuPassForm) {
@@ -5211,15 +5406,17 @@
         showToast("Enter the new password.");
         return;
       }
-      try {
-        const res = await apiPost(`/api/admin/students/${encodeURIComponent(stuId)}/reset-password`, { newPassword });
-        if (admChgStuPass) admChgStuPass.value = "";
-        state.adminData = res.dashboard;
-        renderAdminDashboard();
-        showToast("Student password changed successfully");
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withSubmitLock(admChangeStuPassForm, "Saving...", async () => {
+        try {
+          const res = await apiPost(`/api/admin/students/${encodeURIComponent(stuId)}/reset-password`, { newPassword });
+          if (admChgStuPass) admChgStuPass.value = "";
+          state.adminData = res.dashboard;
+          renderAdminDashboard();
+          showToast("Student password changed successfully");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
   }
 
@@ -5244,25 +5441,27 @@
   if (admSmtpForm) {
     admSmtpForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try {
-        const res = await apiPost("/api/admin/email-config", {
-          senderEmail: admSmtpUser ? admSmtpUser.value.trim() : "",
-          appPassword: admSmtpPass ? admSmtpPass.value.trim() : "",
-          smtpHost: admSmtpHost ? admSmtpHost.value.trim() : "smtp.gmail.com",
-          smtpPort: admSmtpPort ? Number(admSmtpPort.value || 587) : 587
-        });
-        if (admSmtpPass) admSmtpPass.value = "";
-        state.emailSmtpSettingsOpen = false;
-        if (state.adminData) {
-          state.adminData.emailData = { smtpConfig: res.smtpConfig, sent: res.sent || [] };
-          renderAdminEmailSection();
-        } else {
-          syncAdminEmailSmtpPanel();
+      await withSubmitLock(admSmtpForm, "Saving...", async () => {
+        try {
+          const res = await apiPost("/api/admin/email-config", {
+            senderEmail: admSmtpUser ? admSmtpUser.value.trim() : "",
+            appPassword: admSmtpPass ? admSmtpPass.value.trim() : "",
+            smtpHost: admSmtpHost ? admSmtpHost.value.trim() : "smtp.gmail.com",
+            smtpPort: admSmtpPort ? Number(admSmtpPort.value || 587) : 587
+          });
+          if (admSmtpPass) admSmtpPass.value = "";
+          state.emailSmtpSettingsOpen = false;
+          if (state.adminData) {
+            state.adminData.emailData = { smtpConfig: res.smtpConfig, sent: res.sent || [] };
+            renderAdminEmailSection();
+          } else {
+            syncAdminEmailSmtpPanel();
+          }
+          showToast("Sender Gmail / SMTP settings saved");
+        } catch (err) {
+          showToast(err.message);
         }
-        showToast("Sender Gmail / SMTP settings saved");
-      } catch (err) {
-        showToast(err.message);
-      }
+      });
     });
   }
 
@@ -5361,14 +5560,14 @@
         }
         if (admEmailStatus) {
           admEmailStatus.textContent = `Sent real email from ${res.fromEmail} to ${res.sent}/${res.attempted} student email inbox(es).`;
-          admEmailStatus.style.color = "var(--mint)";
+          admEmailStatus.style.color = "var(--mint-ink)";
           admEmailStatus.classList.remove("hidden");
         }
         showToast(`Email sent to ${res.sent} student(s)`);
       } catch (err) {
         if (admEmailStatus) {
           admEmailStatus.textContent = err.message;
-          admEmailStatus.style.color = "var(--peach)";
+          admEmailStatus.style.color = "var(--peach-ink)";
           admEmailStatus.classList.remove("hidden");
         }
         showToast(err.message);

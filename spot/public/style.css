@@ -663,6 +663,40 @@ html, body {
   color: var(--mint-ink);
 }
 
+.status-pending {
+  background: var(--peach-bg);
+  border: 1px solid var(--peach-border);
+  color: var(--peach-ink);
+}
+
+.role-kicker {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--lav-ink);
+  margin-bottom: 4px;
+}
+
+.review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.composer-card,
+.col-panel {
+  min-width: 0;
+}
+
+.confirm-modal-box {
+  max-width: 430px;
+}
+
 .item-time {
   font-size: 0.74rem;
   color: var(--muted);
@@ -2336,6 +2370,8 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 0.78rem;
   font-weight: 750;
   color: var(--lav-ink);
@@ -3163,7 +3199,7 @@ html, body {
   margin-left: auto;
   font-size: 0.78rem;
   font-weight: 700;
-  color: var(--ink-muted);
+  color: var(--muted);
 }
 
 .lobby-target-row {
@@ -3243,6 +3279,8 @@ html, body {
   .hero-stage { padding: 36px 20px 32px; border-radius: 24px; }
   #gate-panel-roles .gate-card { min-height: auto; padding: 24px 20px; border-radius: 20px; }
   .rt-tiles { grid-template-columns: 1fr; }
+  .rt-topbar .brand-row { flex-wrap: wrap; gap: 6px; }
+  .rt-topbar .brand-name { font-size: 1rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

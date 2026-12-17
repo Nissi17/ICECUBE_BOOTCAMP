@@ -881,6 +881,12 @@
   quizAuthForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     quizAuthError.classList.add("hidden");
+    const submitBtn = quizAuthForm.querySelector('button[type="submit"]');
+    const prevText = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Entering Arena...";
+    }
     const room = quizAuthRoom.value.trim().toUpperCase();
     const username = quizAuthUser.value.trim();
     const password = quizAuthPass.value;
@@ -906,6 +912,11 @@
     } catch (err) {
       quizAuthError.textContent = err.message;
       quizAuthError.classList.remove("hidden");
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = prevText;
+      }
     }
   });
 
