@@ -7,6 +7,7 @@ const path = require("node:path");
 // Configure isolated temporary test environment BEFORE requiring server.js
 const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "spot-qa-auth-"));
 process.env.DATA_DIR = tempDataDir;
+process.env.SPOT_DISABLE_SUPABASE = "1";
 process.env.ADMIN_SETUP_KEY = "QA_TEST_SETUP_KEY";
 delete process.env.SINGLE_DEVICE_LOGIN;
 

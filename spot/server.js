@@ -179,6 +179,17 @@ function timingSafeEqualStr(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
+function stripWrappingQuotes(raw) {
+  let val = String(raw || "").trim();
+  if (
+    val.length >= 2 &&
+    ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
 function requireString(val) {
   return typeof val === "string" ? val : null;
 }
@@ -404,57 +415,46 @@ function sanitizeFileName(name) {
   return base.slice(0, 80) || "attachment";
 }
 
-// Persistent JSON Store for Admin, Classes, Faculties, Students, Sessions & Live Rooms
+// Persistent JSON Store (+ optional Supabase cloud state) for Admin, Classes, Faculties, Students, Sessions & Live Rooms
+function normalizeLoadedPayload(parsed) {
+  const src = parsed && typeof parsed === "object" ? parsed : {};
+  return {
+    admins: Array.isArray(src.admins)
+      ? src.admins.map((a) => ({
+          ...a,
+          role: "admin",
+          collegeName: a.collegeName === "App Creator" ? "College Campus" : (a.collegeName || "College Campus")
+        }))
+      : [],
+    departments: Array.isArray(src.departments) ? src.departments : [],
+    sections: Array.isArray(src.sections) ? src.sections : [],
+    subjects: Array.isArray(src.subjects) ? src.subjects : [],
+    faculties: Array.isArray(src.faculties)
+      ? src.faculties.map(({ code: _legacyCode, ...rest }) => rest)
+      : [],
+    students: Array.isArray(src.students) ? src.students : [],
+    classes: Array.isArray(src.classes)
+      ? src.classes.map(({ facultyCode: _legacyFacCode, ...rest }) => rest)
+      : [],
+    defaultRoomCode: typeof src.defaultRoomCode === "string" ? src.defaultRoomCode : "",
+    adminSessions: Array.isArray(src.adminSessions) ? src.adminSessions : [],
+    studentSessions: Array.isArray(src.studentSessions) ? src.studentSessions : [],
+    facultySessions: Array.isArray(src.facultySessions) ? src.facultySessions : [],
+    facultyLogs: Array.isArray(src.facultyLogs) ? src.facultyLogs : [],
+    passwordResetRequests: Array.isArray(src.passwordResetRequests) ? src.passwordResetRequests : [],
+    emailLogs: Array.isArray(src.emailLogs) ? src.emailLogs : [],
+    roomsState: src.roomsState && typeof src.roomsState === "object" ? src.roomsState : {}
+  };
+}
+
 function loadDb() {
   try {
     if (fs.existsSync(DB_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
-      return {
-        admins: Array.isArray(parsed.admins)
-          ? parsed.admins.map((a) => ({
-              ...a,
-              role: "admin",
-              collegeName: a.collegeName === "App Creator" ? "College Campus" : (a.collegeName || "College Campus")
-            }))
-          : [],
-        departments: Array.isArray(parsed.departments) ? parsed.departments : [],
-        sections: Array.isArray(parsed.sections) ? parsed.sections : [],
-        subjects: Array.isArray(parsed.subjects) ? parsed.subjects : [],
-        faculties: Array.isArray(parsed.faculties)
-          ? parsed.faculties.map(({ code: _legacyCode, ...rest }) => rest)
-          : [],
-        students: Array.isArray(parsed.students) ? parsed.students : [],
-        classes: Array.isArray(parsed.classes)
-          ? parsed.classes.map(({ facultyCode: _legacyFacCode, ...rest }) => rest)
-          : [],
-        defaultRoomCode: typeof parsed.defaultRoomCode === "string" ? parsed.defaultRoomCode : "",
-        adminSessions: Array.isArray(parsed.adminSessions) ? parsed.adminSessions : [],
-        studentSessions: Array.isArray(parsed.studentSessions) ? parsed.studentSessions : [],
-        facultySessions: Array.isArray(parsed.facultySessions) ? parsed.facultySessions : [],
-        facultyLogs: Array.isArray(parsed.facultyLogs) ? parsed.facultyLogs : [],
-        passwordResetRequests: Array.isArray(parsed.passwordResetRequests) ? parsed.passwordResetRequests : [],
-        emailLogs: Array.isArray(parsed.emailLogs) ? parsed.emailLogs : [],
-        roomsState: parsed.roomsState && typeof parsed.roomsState === "object" ? parsed.roomsState : {}
-      };
+      return normalizeLoadedPayload(parsed);
     }
   } catch (_) {}
-  return {
-    admins: [],
-    departments: [],
-    sections: [],
-    subjects: [],
-    faculties: [],
-    students: [],
-    classes: [],
-    defaultRoomCode: "",
-    adminSessions: [],
-    studentSessions: [],
-    facultySessions: [],
-    facultyLogs: [],
-    passwordResetRequests: [],
-    emailLogs: [],
-    roomsState: {}
-  };
+  return normalizeLoadedPayload(null);
 }
 
 const db = loadDb();
@@ -580,54 +580,127 @@ function createRoomState(code, facultyId, className, facultyName, saved = null) 
   return room;
 }
 
+const SUPABASE_STATE_TABLE = "spot_state";
+const SUPABASE_STATE_ID = "primary";
+const supabaseSyncState = {
+  enabled: Boolean(supabase),
+  ready: !supabase,
+  hydratedFromRemote: false,
+  syncedOk: false,
+  warnedMissingTable: false,
+  lastError: ""
+};
+let supabaseWriteChain = Promise.resolve();
+
+function buildDbPayload() {
+  const now = Date.now();
+  purgeExpiredSessions(now);
+  const validAdminSessions = Array.from(adminTokens.entries())
+    .filter(([, meta]) => meta && !isSessionExpired(meta, now) && (meta.expiresAt || !meta.createdAt || now - meta.createdAt <= SESSION_TTL_MS))
+    .slice(-80);
+  const validStudentSessions = Array.from(studentTokens.entries())
+    .filter(([, meta]) => meta && !isSessionExpired(meta, now))
+    .slice(-400);
+  const validFacultySessions = Array.from(facultyTokens.entries())
+    .filter(([, meta]) => meta && !isSessionExpired(meta, now))
+    .slice(-200);
+  const roomsState = {};
+  for (const [code, room] of rooms.entries()) {
+    roomsState[code] = serializeRoomForDisk(room);
+  }
+  return {
+    admins: db.admins,
+    departments: db.departments,
+    sections: db.sections,
+    subjects: Array.isArray(db.subjects) ? db.subjects : [],
+    faculties: db.faculties.map(({ code: _c, ...f }) => f),
+    students: db.students,
+    classes: db.classes.map(({ facultyCode: _fc, ...c }) => c),
+    defaultRoomCode,
+    adminSessions: validAdminSessions,
+    studentSessions: validStudentSessions,
+    facultySessions: validFacultySessions,
+    facultyLogs: db.facultyLogs.slice(-500),
+    passwordResetRequests: db.passwordResetRequests.slice(-200),
+    emailLogs: (Array.isArray(db.emailLogs) ? db.emailLogs : []).slice(0, 200),
+    roomsState
+  };
+}
+
+function writeDbFile(payload) {
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
+  try {
+    fs.renameSync(tmpPath, DB_PATH);
+  } catch (_) {
+    fs.writeFileSync(DB_PATH, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
+    try { fs.unlinkSync(tmpPath); } catch (_e) {}
+  }
+}
+
+function logSupabaseOnce(label, err) {
+  const msg = err && err.message ? err.message : String(err || "Unknown Supabase error");
+  supabaseSyncState.lastError = msg;
+  if (!supabaseSyncState.warnedMissingTable) {
+    supabaseSyncState.warnedMissingTable = true;
+    console.warn(`[Supabase] ${label}: ${msg} (falling back to local ${DB_PATH})`);
+  }
+}
+
+function queueSupabaseSave(payload) {
+  if (!supabase) return Promise.resolve(false);
+  const snapshot = JSON.parse(JSON.stringify(payload));
+  supabaseWriteChain = supabaseWriteChain.then(async () => {
+    try {
+      const { error } = await supabase
+        .from(SUPABASE_STATE_TABLE)
+        .upsert(
+          { id: SUPABASE_STATE_ID, payload: snapshot, updated_at: Date.now() },
+          { onConflict: "id" }
+        );
+      if (error) {
+        logSupabaseOnce("Write skipped", error);
+        return false;
+      }
+      supabaseSyncState.syncedOk = true;
+      supabaseSyncState.lastError = "";
+      return true;
+    } catch (err) {
+      logSupabaseOnce("Write failed", err);
+      return false;
+    }
+  });
+  return supabaseWriteChain;
+}
+
 function saveDb() {
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
+  let syncPromise = Promise.resolve(false);
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    const now = Date.now();
-    purgeExpiredSessions(now);
-    const validAdminSessions = Array.from(adminTokens.entries())
-      .filter(([, meta]) => meta && !isSessionExpired(meta, now) && (meta.expiresAt || !meta.createdAt || now - meta.createdAt <= SESSION_TTL_MS))
-      .slice(-80);
-    const validStudentSessions = Array.from(studentTokens.entries())
-      .filter(([, meta]) => meta && !isSessionExpired(meta, now))
-      .slice(-400);
-    const validFacultySessions = Array.from(facultyTokens.entries())
-      .filter(([, meta]) => meta && !isSessionExpired(meta, now))
-      .slice(-200);
-    const roomsState = {};
-    for (const [code, room] of rooms.entries()) {
-      roomsState[code] = serializeRoomForDisk(room);
-    }
-    const payload = {
-      admins: db.admins,
-      departments: db.departments,
-      sections: db.sections,
-      subjects: Array.isArray(db.subjects) ? db.subjects : [],
-      faculties: db.faculties.map(({ code: _c, ...f }) => f),
-      students: db.students,
-      classes: db.classes.map(({ facultyCode: _fc, ...c }) => c),
-      defaultRoomCode,
-      adminSessions: validAdminSessions,
-      studentSessions: validStudentSessions,
-      facultySessions: validFacultySessions,
-      facultyLogs: db.facultyLogs.slice(-500),
-      passwordResetRequests: db.passwordResetRequests.slice(-200),
-      emailLogs: (Array.isArray(db.emailLogs) ? db.emailLogs : []).slice(0, 200),
-      roomsState
-    };
-    const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
-    try {
-      fs.renameSync(tmpPath, DB_PATH);
-    } catch (_) {
-      fs.writeFileSync(DB_PATH, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
-      try { fs.unlinkSync(tmpPath); } catch (_e) {}
-    }
+    const payload = buildDbPayload();
+    writeDbFile(payload);
+    syncPromise = queueSupabaseSave(payload);
   } catch (_) {}
+  return syncPromise;
+}
+
+async function awaitWithTimeout(promise, ms = 2500) {
+  let timer = null;
+  try {
+    await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+        if (timer.unref) timer.unref();
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function scheduleSaveDb() {
@@ -639,52 +712,117 @@ function scheduleSaveDb() {
   if (saveTimer.unref) saveTimer.unref();
 }
 
-for (const [tokenKey, meta] of db.adminSessions) {
-  if (tokenKey && meta && !isSessionExpired(meta) && (meta.expiresAt || !meta.createdAt || Date.now() - meta.createdAt <= SESSION_TTL_MS)) {
-    // Only restore SHA-256 hashed session entries (64 hex chars); ignore any legacy raw tokens
-    if (/^[0-9a-f]{64}$/i.test(tokenKey)) {
-      adminTokens.set(tokenKey, {
-        ...meta,
-        role: "admin",
-        collegeName: meta.collegeName === "App Creator" ? "College Campus" : (meta.collegeName || "College Campus"),
-        expiresAt: meta.expiresAt || (meta.createdAt ? meta.createdAt + SESSION_TTL_MS : Date.now() + SESSION_TTL_MS)
-      });
+function hydrateTokensAndRooms() {
+  adminTokens.clear();
+  studentTokens.clear();
+  facultyTokens.clear();
+  rooms.clear();
+
+  for (const [tokenKey, meta] of db.adminSessions || []) {
+    if (tokenKey && meta && !isSessionExpired(meta) && (meta.expiresAt || !meta.createdAt || Date.now() - meta.createdAt <= SESSION_TTL_MS)) {
+      // Only restore SHA-256 hashed session entries (64 hex chars); ignore any legacy raw tokens
+      if (/^[0-9a-f]{64}$/i.test(tokenKey)) {
+        adminTokens.set(tokenKey, {
+          ...meta,
+          role: "admin",
+          collegeName: meta.collegeName === "App Creator" ? "College Campus" : (meta.collegeName || "College Campus"),
+          expiresAt: meta.expiresAt || (meta.createdAt ? meta.createdAt + SESSION_TTL_MS : Date.now() + SESSION_TTL_MS)
+        });
+      }
     }
   }
-}
-for (const [tokenKey, meta] of db.studentSessions) {
-  if (tokenKey && meta && /^[0-9a-f]{64}$/i.test(tokenKey) && !isSessionExpired(meta)) {
-    studentTokens.set(tokenKey, meta);
+  for (const [tokenKey, meta] of db.studentSessions || []) {
+    if (tokenKey && meta && /^[0-9a-f]{64}$/i.test(tokenKey) && !isSessionExpired(meta)) {
+      studentTokens.set(tokenKey, meta);
+    }
   }
-}
-for (const [tokenKey, meta] of db.facultySessions) {
-  if (tokenKey && meta && /^[0-9a-f]{64}$/i.test(tokenKey) && !isSessionExpired(meta)) {
-    facultyTokens.set(tokenKey, meta);
+  for (const [tokenKey, meta] of db.facultySessions || []) {
+    if (tokenKey && meta && /^[0-9a-f]{64}$/i.test(tokenKey) && !isSessionExpired(meta)) {
+      facultyTokens.set(tokenKey, meta);
+    }
+  }
+
+  // Hydrate Admin-created classes + any persisted live room state on boot
+  for (const cls of db.classes || []) {
+    if (cls.roomCode) {
+      const saved = (db.roomsState || {})[cls.roomCode] || null;
+      const room = createRoomState(cls.roomCode, cls.facultyId, cls.name, cls.facultyName, saved);
+      if (cls.active === false) room.closed = true;
+      rooms.set(cls.roomCode, room);
+    }
+  }
+  for (const [code, saved] of Object.entries(db.roomsState || {})) {
+    if (!rooms.has(code) && saved && saved.roomCode) {
+      rooms.set(code, createRoomState(code, saved.facultyId, saved.className, saved.facultyName, saved));
+    }
+  }
+
+  defaultRoomCode =
+    (db.defaultRoomCode && rooms.has(db.defaultRoomCode) && db.defaultRoomCode) ||
+    (db.classes || []).find((c) => c.active !== false)?.roomCode ||
+    Array.from(rooms.keys())[0] ||
+    randomRoomCode();
+  if (!rooms.has(defaultRoomCode)) {
+    rooms.set(defaultRoomCode, createRoomState(defaultRoomCode, null, "Live Lecture"));
   }
 }
 
-// Hydrate Admin-created classes + any persisted live room state on boot
-for (const cls of db.classes) {
-  if (cls.roomCode) {
-    const saved = db.roomsState[cls.roomCode] || null;
-    const room = createRoomState(cls.roomCode, cls.facultyId, cls.name, cls.facultyName, saved);
-    if (cls.active === false) room.closed = true;
-    rooms.set(cls.roomCode, room);
+let defaultRoomCode = "";
+hydrateTokensAndRooms();
+
+function applyLoadedPayloadToDb(parsed) {
+  const normalized = normalizeLoadedPayload(parsed);
+  for (const key of Object.keys(normalized)) {
+    db[key] = normalized[key];
   }
+  hydrateTokensAndRooms();
 }
-for (const [code, saved] of Object.entries(db.roomsState || {})) {
-  if (!rooms.has(code) && saved && saved.roomCode) {
-    rooms.set(code, createRoomState(code, saved.facultyId, saved.className, saved.facultyName, saved));
+
+async function hydrateFromSupabase() {
+  if (!supabase) {
+    supabaseSyncState.ready = true;
+    return;
+  }
+  try {
+    const { data, error } = await supabase
+      .from(SUPABASE_STATE_TABLE)
+      .select("payload, updated_at")
+      .eq("id", SUPABASE_STATE_ID)
+      .maybeSingle();
+    if (error) {
+      logSupabaseOnce("Startup load skipped", error);
+      supabaseSyncState.ready = true;
+      return;
+    }
+    if (data && data.payload && typeof data.payload === "object") {
+      applyLoadedPayloadToDb(data.payload);
+      try {
+        writeDbFile(buildDbPayload());
+      } catch (_) {}
+      supabaseSyncState.hydratedFromRemote = true;
+      supabaseSyncState.syncedOk = true;
+      supabaseSyncState.lastError = "";
+    } else if (
+      db.admins.length > 0 ||
+      db.students.length > 0 ||
+      db.faculties.length > 0 ||
+      db.departments.length > 0
+    ) {
+      await queueSupabaseSave(buildDbPayload());
+    } else {
+      supabaseSyncState.syncedOk = true;
+    }
+  } catch (err) {
+    logSupabaseOnce("Startup load failed", err);
+  } finally {
+    supabaseSyncState.ready = true;
   }
 }
 
-let defaultRoomCode =
-  (db.defaultRoomCode && rooms.has(db.defaultRoomCode) && db.defaultRoomCode) ||
-  db.classes.find((c) => c.active !== false)?.roomCode ||
-  Array.from(rooms.keys())[0] ||
-  randomRoomCode();
-if (!rooms.has(defaultRoomCode)) {
-  rooms.set(defaultRoomCode, createRoomState(defaultRoomCode, null, "Live Lecture"));
+const supabaseReadyPromise = hydrateFromSupabase();
+async function ensureSupabaseReady() {
+  if (supabaseSyncState.ready) return;
+  await awaitWithTimeout(supabaseReadyPromise, 3500);
 }
 
 function getRoom(code) {
@@ -2249,8 +2387,17 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && pathname === "/health") {
-    json(res, 200, { ok: true, rooms: rooms.size });
+    await ensureSupabaseReady();
+    json(res, 200, {
+      ok: true,
+      rooms: rooms.size,
+      persistence: supabaseSyncState.syncedOk ? "supabase" : "local_disk"
+    });
     return;
+  }
+
+  if (pathname.startsWith("/api/")) {
+    await ensureSupabaseReady();
   }
 
   // Room join / server metadata (active classes directory restricted to authenticated sessions)
@@ -2293,7 +2440,7 @@ const server = http.createServer(async (req, res) => {
       port: PORT,
       primaryUrl: safeRoomCode ? `${origin}/?room=${safeRoomCode}` : origin,
       networkUrls: lanUrls.map((u) => (safeRoomCode ? `${u}/?room=${safeRoomCode}` : u)),
-      setupKeyRequired: Boolean((process.env.ADMIN_SETUP_KEY || "").trim()),
+      setupKeyRequired: Boolean(stripWrappingQuotes(process.env.ADMIN_SETUP_KEY)),
       classes: visibleClasses
     });
     return;
@@ -2528,7 +2675,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 403, { error: "Admin portal already initialized. Ask an existing Admin to assign your account." });
         return;
       }
-      const setupKey = (process.env.ADMIN_SETUP_KEY || "").trim();
+      const setupKey = stripWrappingQuotes(process.env.ADMIN_SETUP_KEY);
       if (setupKey) {
         const suppliedKey = requireString(body.setupKey);
         if (!suppliedKey || !timingSafeEqualStr(suppliedKey.trim(), setupKey)) {
@@ -2588,7 +2735,7 @@ const server = http.createServer(async (req, res) => {
         expiresAt: now + SESSION_TTL_MS,
         uaHash: getUaFingerprint(req)
       });
-      saveDb();
+      await awaitWithTimeout(saveDb(), 2500);
       setAuthCookie(res, req, COOKIE_ADMIN, token);
       json(res, 201, {
         ok: true,
@@ -2644,7 +2791,7 @@ const server = http.createServer(async (req, res) => {
         expiresAt: now + SESSION_TTL_MS,
         uaHash: getUaFingerprint(req)
       });
-      saveDb();
+      await awaitWithTimeout(saveDb(), 2500);
       setAuthCookie(res, req, COOKIE_ADMIN, token);
       json(res, 200, {
         ok: true,
@@ -5948,11 +6095,20 @@ if (require.main === module) {
   });
 
   for (const sig of ["SIGINT", "SIGTERM"]) {
-    process.on(sig, () => {
-      saveDb();
+    process.on(sig, async () => {
+      await awaitWithTimeout(saveDb(), 1500);
       server.close(() => process.exit(0));
     });
   }
 }
 
-module.exports = { server, rooms, db, getDefaultRoomCode: () => defaultRoomCode };
+module.exports = {
+  server,
+  rooms,
+  db,
+  getDefaultRoomCode: () => defaultRoomCode,
+  ensureSupabaseReady,
+  hydrateFromSupabase,
+  saveDb,
+  getPersistenceMode: () => (supabaseSyncState.syncedOk ? "supabase" : "local_disk")
+};

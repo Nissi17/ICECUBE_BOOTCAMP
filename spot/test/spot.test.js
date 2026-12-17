@@ -10,7 +10,9 @@ const hadDb = fs.existsSync(dbPath);
 const origDb = hadDb ? fs.readFileSync(dbPath, "utf8") : null;
 
 if (hadDb) fs.unlinkSync(dbPath);
+process.env.SPOT_DISABLE_SUPABASE = "1";
 const { server } = require(path.join(spotDir, "server.js"));
+delete process.env.ADMIN_SETUP_KEY;
 
 let base = "";
 let adminToken = "";
@@ -2011,5 +2013,120 @@ test("No default room code on student creation, Campus Mail removed, Admin passw
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  }
+});
+
+test("Supabase cloud persistence recovers Admin login after local db.json wipe and strips quoted ADMIN_SETUP_KEY", async () => {
+  const os = require("node:os");
+  const mockTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "spot-supa-test-"));
+  const { execFileSync } = require("node:child_process");
+
+  // Run an isolated child script using a mocked database.js client to verify
+  // 1) Quoted ADMIN_SETUP_KEY in Render env still validates plain key input
+  // 2) Admin signed up in instance 1 persists in Supabase and logs in cleanly
+  //    in instance 2 even after local db.json is deleted (simulated Render restart)
+  const script = `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const dbFile = path.join(process.env.DATA_DIR, "db.json");
+    const remoteStore = { row: null };
+    const mockDbPath = require.resolve("./database.js");
+
+    function installMockSupabase() {
+      require.cache[mockDbPath] = {
+        id: mockDbPath,
+        filename: mockDbPath,
+        loaded: true,
+        exports: {
+          from(table) {
+            assert.equal(table, "spot_state");
+            return {
+              select() { return this; },
+              eq() { return this; },
+              async maybeSingle() {
+                return { data: remoteStore.row, error: null };
+              },
+              async upsert(doc) {
+                remoteStore.row = JSON.parse(JSON.stringify(doc));
+                return { error: null };
+              }
+            };
+          }
+        }
+      };
+    }
+
+    (async () => {
+      installMockSupabase();
+      const s1Mod = require("./server.js");
+      await new Promise((r) => s1Mod.server.listen(0, "127.0.0.1", r));
+      const base1 = "http://127.0.0.1:" + s1Mod.server.address().port;
+
+      const info = await (await fetch(base1 + "/api/info")).json();
+      assert.equal(info.setupKeyRequired, true);
+
+      // Sign up using unquoted setup key even though env has wrapping quotes
+      const signupRes = await fetch(base1 + "/api/admin/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "SupaTest" },
+        body: JSON.stringify({
+          name: "Render Admin",
+          username: "render.admin@gmail.com",
+          password: "RenderPass123",
+          setupKey: "MyRenderSecretKey"
+        })
+      });
+      assert.equal(signupRes.status, 201);
+      await new Promise((r) => s1Mod.server.close(r));
+
+      // Simulate Render ephemeral disk wipe before second boot
+      if (fs.existsSync(dbFile)) fs.unlinkSync(dbFile);
+      delete require.cache[require.resolve("./server.js")];
+      installMockSupabase();
+
+      const s2Mod = require("./server.js");
+      await new Promise((r) => s2Mod.server.listen(0, "127.0.0.1", r));
+      const base2 = "http://127.0.0.1:" + s2Mod.server.address().port;
+
+      const loginRes = await fetch(base2 + "/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "SupaTest" },
+        body: JSON.stringify({
+          username: "render.admin@gmail.com",
+          password: "RenderPass123"
+        })
+      });
+      assert.equal(loginRes.status, 200, "Admin must log in after local disk wipe via Supabase state");
+      const loginJson = await loginRes.json();
+      assert.ok(loginJson.ok && loginJson.token && loginJson.admin.username === "render.admin@gmail.com");
+
+      const healthRes = await (await fetch(base2 + "/health")).json();
+      assert.equal(healthRes.persistence, "supabase");
+
+      await new Promise((r) => s2Mod.server.close(r));
+      console.log("SUPA_ROUNDTRIP_OK");
+    })().catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+  `;
+
+  try {
+    const out = execFileSync(process.execPath, ["-e", script], {
+      cwd: spotDir,
+      env: {
+        ...process.env,
+        DATA_DIR: mockTempDir,
+        SPOT_DISABLE_SUPABASE: "0",
+        ADMIN_SETUP_KEY: '"MyRenderSecretKey"',
+        SUPABASE_URL: "https://mock.supabase.co",
+        SUPABASE_KEY: "mock-key"
+      },
+      encoding: "utf8"
+    });
+    assert.ok(out.includes("SUPA_ROUNDTRIP_OK"));
+  } finally {
+    try { fs.rmSync(mockTempDir, { recursive: true, force: true }); } catch (_) {}
   }
 });
